@@ -1271,3 +1271,32 @@ pub async fn ref_browser_open_external(app: AppHandle, url: String) -> Result<()
     #[allow(deprecated)]
     app.shell().open(trimmed, None).map_err(|e| e.to_string())
 }
+
+#[cfg(windows)]
+extern "system" {
+    fn EnableWindow(hWnd: *mut std::ffi::c_void, bEnable: i32) -> i32;
+}
+
+#[tauri::command]
+pub async fn ref_browser_set_interactive(app: AppHandle, interactive: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        for (lbl, wv) in app.webviews() {
+            if lbl.starts_with("ref_tab_") || lbl == "ref_viewer" {
+                let _ = wv.with_webview(move |pw| unsafe {
+                    let mut hwnd = std::mem::zeroed();
+                    if pw.controller().ParentWindow(&mut hwnd).is_ok() {
+                        let raw: *mut std::ffi::c_void =
+                            *(&hwnd as *const _ as *const *mut std::ffi::c_void);
+                        if !raw.is_null() {
+                            EnableWindow(raw, if interactive { 1 } else { 0 });
+                        }
+                    }
+                });
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (app, interactive);
+    Ok(())
+}

@@ -239,6 +239,7 @@ pub fn run() {
             commands::ref_browser_forward,
             commands::ref_browser_reload,
             commands::ref_browser_open_external,
+            commands::ref_browser_set_interactive,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Folium");

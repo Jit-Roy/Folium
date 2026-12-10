@@ -14,10 +14,18 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { renderKatexToHtml } from "../lib/katexExtension";
+
+export interface OutlinePart {
+  type: "text" | "math";
+  value: string;
+}
 
 export interface OutlineEntry {
   badge: string;
   text: string;
+  tex?: string;
+  parts?: OutlinePart[];
   pos: number;
 }
 
@@ -178,12 +186,21 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = ({
     };
 
     syncBounds();
-    const obs = new ResizeObserver(syncBounds);
+    let rafId = 0;
+    const scheduleSync = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        syncBounds();
+      });
+    };
+    const obs = new ResizeObserver(scheduleSync);
     if (browserSlotRef.current) obs.observe(browserSlotRef.current);
-    window.addEventListener("resize", syncBounds);
+    window.addEventListener("resize", scheduleSync);
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
       obs.disconnect();
-      window.removeEventListener("resize", syncBounds);
+      window.removeEventListener("resize", scheduleSync);
     };
   }, [visible, suspendWebview, maximized, activeTab, activeBrowserTabId, browserTabs]);
 
@@ -800,20 +817,23 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = ({
                 {outlineItems.map((it, idx) => (
                   <div
                     key={idx}
+                    className="folium-outline-row"
                     onClick={() => onJumpToPos(it.pos)}
                     style={{
                       display: "flex",
                       alignItems: "center",
                       gap: 10,
                       padding: "6px 10px",
-                      borderRadius: 4,
+                      borderRadius: 5,
                       cursor: "pointer",
                       background: "transparent",
+                      minWidth: 0,
                     }}
                   >
                     <span
                       style={{
-                        width: 52,
+                        minWidth: 38,
+                        flexShrink: 0,
                         textAlign: "right",
                         color: "#B48EAD",
                         fontWeight: 700,
@@ -822,9 +842,51 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = ({
                     >
                       [{it.badge}]
                     </span>
-                    <span style={{ color: "#fff", fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {it.text}
-                    </span>
+                    {it.tex ? (
+                      <span
+                        className="folium-outline-math"
+                        style={{ flex: 1, minWidth: 0 }}
+                        dangerouslySetInnerHTML={{ __html: renderKatexToHtml(it.tex, false) }}
+                      />
+                    ) : it.parts && it.parts.length > 0 ? (
+                      <span
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          color: "#fff",
+                          fontSize: 13,
+                          lineHeight: 1.45,
+                          wordBreak: "break-word",
+                        }}
+                      >
+                        {it.parts.map((part, pIdx) =>
+                          part.type === "math" ? (
+                            <span
+                              key={pIdx}
+                              className="folium-outline-math"
+                              dangerouslySetInnerHTML={{
+                                __html: renderKatexToHtml(part.value, false),
+                              }}
+                            />
+                          ) : (
+                            <React.Fragment key={pIdx}>{part.value}</React.Fragment>
+                          ),
+                        )}
+                      </span>
+                    ) : (
+                      <span
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          color: "#fff",
+                          fontSize: 13,
+                          lineHeight: 1.45,
+                          wordBreak: "break-word",
+                        }}
+                      >
+                        {it.text}
+                      </span>
+                    )}
                   </div>
                 ))}
               </div>

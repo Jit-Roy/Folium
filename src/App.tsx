@@ -44,7 +44,6 @@ export const App: React.FC = () => {
   const [showSettings, setShowSettings] = useState(false);
   const [editorOverlayOpen, setEditorOverlayOpen] = useState(false);
   const [titleExportOpen, setTitleExportOpen] = useState(false);
-  const [draggingPanel, setDraggingPanel] = useState(false);
   const [dbPath, setDbPath] = useState("");
 
   const jumpToPosRef = useRef<((pos: number) => void) | null>(null);
@@ -242,78 +241,61 @@ export const App: React.FC = () => {
     setLockedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }, []);
 
-  const startDragSide = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault();
-      const startX = e.clientX;
-      const startW = sideWidth;
-      setDraggingPanel(true);
-      document.body.style.userSelect = "none";
-      document.body.style.cursor = "col-resize";
+  const sideDragRef = useRef<{ startX: number; startW: number } | null>(null);
+  const knowledgeDragRef = useRef<{ startX: number; startW: number } | null>(null);
 
-      const onMove = (mv: MouseEvent) => {
-        const next = Math.max(200, Math.min(460, startW + (mv.clientX - startX)));
-        setSideWidth(next);
-      };
-      const cleanup = (finalX?: number) => {
-        setDraggingPanel(false);
-        document.body.style.userSelect = "";
-        document.body.style.cursor = "";
-        window.removeEventListener("mousemove", onMove);
-        window.removeEventListener("mouseup", onUp);
-        window.removeEventListener("blur", onBlur);
-        if (typeof finalX === "number") {
-          const finalW = Math.max(200, Math.min(460, startW + (finalX - startX)));
-          persistState({ side_width: String(finalW) });
-        }
-      };
-      const onUp = (up: MouseEvent) => cleanup(up.clientX);
-      const onBlur = () => cleanup();
-
-      window.addEventListener("mousemove", onMove);
-      window.addEventListener("mouseup", onUp);
-      window.addEventListener("blur", onBlur);
+  const handleSideDragStart = useCallback(
+    (clientX: number) => {
+      sideDragRef.current = { startX: clientX, startW: sideWidth };
     },
-    [sideWidth, persistState],
+    [sideWidth],
+  );
+  const handleSideDragMove = useCallback((clientX: number) => {
+    const drag = sideDragRef.current;
+    if (!drag) return;
+    setSideWidth(Math.max(200, Math.min(460, drag.startW + (clientX - drag.startX))));
+  }, []);
+  const handleSideDragEnd = useCallback(
+    (clientX?: number) => {
+      const drag = sideDragRef.current;
+      sideDragRef.current = null;
+      if (drag && typeof clientX === "number") {
+        const finalW = Math.max(200, Math.min(460, drag.startW + (clientX - drag.startX)));
+        setSideWidth(finalW);
+        persistState({ side_width: String(finalW) });
+      }
+    },
+    [persistState],
   );
 
-  const startDragKnowledge = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault();
-      const startX = e.clientX;
-      const startW = knowledgeWidth;
-      setDraggingPanel(true);
-      document.body.style.userSelect = "none";
-      document.body.style.cursor = "col-resize";
-
-      const onMove = (mv: MouseEvent) => {
-        const next = Math.max(400, Math.min(820, startW - (mv.clientX - startX)));
-        setKnowledgeWidth(next);
-      };
-      const cleanup = (finalX?: number) => {
-        setDraggingPanel(false);
-        document.body.style.userSelect = "";
-        document.body.style.cursor = "";
-        window.removeEventListener("mousemove", onMove);
-        window.removeEventListener("mouseup", onUp);
-        window.removeEventListener("blur", onBlur);
-        if (typeof finalX === "number") {
-          const finalW = Math.max(400, Math.min(820, startW - (finalX - startX)));
-          persistState({ knowledge_width: String(finalW) });
-        }
-      };
-      const onUp = (up: MouseEvent) => cleanup(up.clientX);
-      const onBlur = () => cleanup();
-
-      window.addEventListener("mousemove", onMove);
-      window.addEventListener("mouseup", onUp);
-      window.addEventListener("blur", onBlur);
+  const handleKnowledgeDragStart = useCallback(
+    (clientX: number) => {
+      knowledgeDragRef.current = { startX: clientX, startW: knowledgeWidth };
+      api.refBrowserSetInteractive(false).catch(() => {});
     },
-    [knowledgeWidth, persistState],
+    [knowledgeWidth],
+  );
+  const handleKnowledgeDragMove = useCallback((clientX: number) => {
+    const drag = knowledgeDragRef.current;
+    if (!drag) return;
+    setKnowledgeWidth(Math.max(400, Math.min(820, drag.startW - (clientX - drag.startX))));
+  }, []);
+  const handleKnowledgeDragEnd = useCallback(
+    (clientX?: number) => {
+      const drag = knowledgeDragRef.current;
+      knowledgeDragRef.current = null;
+      api.refBrowserSetInteractive(true).catch(() => {});
+      if (drag && typeof clientX === "number") {
+        const finalW = Math.max(400, Math.min(820, drag.startW - (clientX - drag.startX)));
+        setKnowledgeWidth(finalW);
+        persistState({ knowledge_width: String(finalW) });
+      }
+    },
+    [persistState],
   );
 
   const anyOverlayOpen =
-    showGlobalSearch || showSettings || editorOverlayOpen || titleExportOpen || draggingPanel;
+    showGlobalSearch || showSettings || editorOverlayOpen || titleExportOpen;
 
   if (!hydrated) {
     return (
@@ -409,7 +391,12 @@ export const App: React.FC = () => {
               onPersistState={persistState}
             />
           </div>
-          <SidebarResizer onDragStart={startDragSide} title="Drag to resize Explorer" />
+          <SidebarResizer
+            onDragStart={handleSideDragStart}
+            onDragMove={handleSideDragMove}
+            onDragEnd={handleSideDragEnd}
+            title="Drag to resize Explorer"
+          />
         </>
       ) : (
         !knowledgeMax && (
@@ -503,7 +490,9 @@ export const App: React.FC = () => {
 
       {knowledgeVisible && !knowledgeMax && (
         <SidebarResizer
-          onDragStart={startDragKnowledge}
+          onDragStart={handleKnowledgeDragStart}
+          onDragMove={handleKnowledgeDragMove}
+          onDragEnd={handleKnowledgeDragEnd}
           title="Drag to resize Reference Panel"
         />
       )}

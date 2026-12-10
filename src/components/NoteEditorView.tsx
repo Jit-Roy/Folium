@@ -394,19 +394,37 @@ export const NoteEditorView: React.FC<Props> = ({
   const extractOutline = useCallback(
     (doc: any) => {
       const entries: OutlineEntry[] = [];
-      let pos = 0;
       doc?.descendants?.((node: any, nodePos: number) => {
         if (node.type?.name === "heading") {
           const lvl = node.attrs?.level ?? 1;
-          const text = node.textContent?.trim();
-          if (text) entries.push({ badge: `H${lvl}`, text, pos: nodePos + 1 });
-        } else if (node.type?.name === "mathBlock") {
-          const tex = String(node.attrs?.tex ?? "").trim().slice(0, 42);
-          if (tex) entries.push({ badge: "$$", text: tex, pos: nodePos });
+          const parts: Array<{ type: "text" | "math"; value: string }> = [];
+          const textPieces: string[] = [];
+          node.descendants?.((child: any) => {
+            if (child.isText && child.text) {
+              parts.push({ type: "text", value: child.text });
+              textPieces.push(child.text);
+            } else if (child.type?.name === "mathInline") {
+              const t = String(child.attrs?.tex ?? "").trim();
+              if (t) {
+                parts.push({ type: "math", value: t });
+                textPieces.push(t);
+              }
+            }
+          });
+          const text = textPieces.join("").trim();
+          if (text) {
+            entries.push({ badge: `H${lvl}`, text, parts, pos: nodePos + 1 });
+          }
+          return false;
         }
-        pos = nodePos;
+        if (node.type?.name === "mathBlock") {
+          const tex = String(node.attrs?.tex ?? "").trim();
+          if (tex) {
+            entries.push({ badge: "$$", text: tex, tex, pos: nodePos });
+          }
+          return false;
+        }
       });
-      void pos;
       onOutlineChange(entries);
     },
     [onOutlineChange],

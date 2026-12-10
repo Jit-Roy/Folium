@@ -130,6 +130,8 @@ export const api = {
   refBrowserForward: (tabId: string) => invoke<void>("ref_browser_forward", { tabId }),
   refBrowserReload: (tabId: string) => invoke<void>("ref_browser_reload", { tabId }),
   refBrowserOpenExternal: (url: string) => invoke<void>("ref_browser_open_external", { url }),
+  refBrowserSetInteractive: (interactive: boolean) =>
+    invoke<void>("ref_browser_set_interactive", { interactive }),
 
   pickImageFile: () =>
     open({

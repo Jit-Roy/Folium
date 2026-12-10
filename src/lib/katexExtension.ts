@@ -2,11 +2,32 @@ import { Node, mergeAttributes } from "@tiptap/core";
 import katex from "katex";
 import { openDarkPrompt } from "./darkPrompt";
 
-function renderKatexToElement(el: HTMLElement, rawTex: string, displayMode: boolean) {
-  const tex = (rawTex || "\\square")
+function normalizeKatexSource(rawTex: string): string {
+  return (rawTex || "\\square")
     .replace(/\\\\([%#$&])/g, "\\$1")
     .replace(/\\(_\{)/g, "$1")
     .replace(/\\(\^\{)/g, "$1");
+}
+
+export function renderKatexToHtml(rawTex: string, displayMode = false): string {
+  const tex = normalizeKatexSource(rawTex);
+  try {
+    return katex.renderToString(tex, {
+      displayMode,
+      throwOnError: false,
+      strict: false,
+      trust: true,
+    });
+  } catch {
+    return rawTex
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  }
+}
+
+function renderKatexToElement(el: HTMLElement, rawTex: string, displayMode: boolean) {
+  const tex = normalizeKatexSource(rawTex);
   try {
     katex.render(tex, el, {
       displayMode,
