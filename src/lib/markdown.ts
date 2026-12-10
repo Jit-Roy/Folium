@@ -172,6 +172,84 @@ export function markdownAndLatexToHtml(
     );
   }
 
+  // Normalize pasted HTML:
+  // 1) Convert empty-header GFM pipe tables back into Bento columnLayout blocks
+  // 2) Wrap multi-image lines into ImageRow containers so side-by-side images stay horizontal
+  if (typeof DOMParser !== "undefined") {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+
+    const wrapSideBySideImages = (container: Element) => {
+      container.querySelectorAll("p").forEach((p) => {
+        const imgs = Array.from(p.children).filter((c) => c.tagName === "IMG");
+        if (imgs.length >= 2) {
+          const nonEmptyText = Array.from(p.childNodes).some(
+            (n) => n.nodeType === 3 && (n.textContent ?? "").trim().length > 0,
+          );
+          if (!nonEmptyText) {
+            const row = doc.createElement("div");
+            row.setAttribute("data-folium-image-row", "true");
+            imgs.forEach((img) => row.appendChild(img));
+            p.replaceWith(row);
+          }
+        }
+      });
+    };
+
+    wrapSideBySideImages(doc.body);
+
+    doc.querySelectorAll("table").forEach((tbl) => {
+      const ths = Array.from(tbl.querySelectorAll("thead tr th"));
+      if (ths.length < 2) return;
+      const allHeadersEmpty = ths.every(
+        (th) => (th.textContent ?? "").trim() === "" && th.children.length === 0,
+      );
+      if (!allHeadersEmpty) return;
+      const bodyRows = Array.from(tbl.querySelectorAll("tbody tr"));
+      if (bodyRows.length === 0) return;
+
+      const wrapper = doc.createElement("div");
+      wrapper.setAttribute("data-folium-columns", "true");
+      const firstRowTds = Array.from(bodyRows[0].querySelectorAll("td"));
+      firstRowTds.forEach((td, colIdx) => {
+        const col = doc.createElement("div");
+        col.setAttribute("data-folium-column", "true");
+        col.setAttribute("data-weight", "1");
+        // Combine corresponding cells across rows if table had multiple body rows
+        const colHtmlParts = bodyRows
+          .map((r) => r.querySelectorAll("td")[colIdx]?.innerHTML ?? "")
+          .filter(Boolean);
+        const rawCellHtml = colHtmlParts.join("<br>");
+        const segments = rawCellHtml.split(/<br\s*\/?>/i);
+        const imgsInCol: Element[] = [];
+        for (const seg of segments) {
+          const trimmedSeg = seg.trim();
+          if (!trimmedSeg) continue;
+          const p = doc.createElement("p");
+          p.innerHTML = trimmedSeg;
+          const pImgs = Array.from(p.children).filter((c) => c.tagName === "IMG");
+          const nonImgText = Array.from(p.childNodes).some(
+            (n) => n.nodeType === 3 && (n.textContent ?? "").trim().length > 0,
+          );
+          if (pImgs.length === 1 && !nonImgText && p.children.length === 1) {
+            imgsInCol.push(pImgs[0]);
+          } else {
+            col.appendChild(p);
+          }
+        }
+        // Strict column rule: either 1 complete image OR text blocks
+        if (imgsInCol.length > 0 && col.children.length === 0) {
+          col.appendChild(imgsInCol[0]);
+        } else if (col.children.length === 0) {
+          col.appendChild(doc.createElement("p"));
+        }
+        wrapper.appendChild(col);
+      });
+      tbl.replaceWith(wrapper);
+    });
+
+    html = doc.body.innerHTML;
+  }
+
   return html;
 }
 
@@ -187,13 +265,12 @@ function formatImageMarkdown(node: JSONContent): string {
   const src: string = node.attrs?.src ?? "";
   const localPath: string = node.attrs?.["data-local-path"] ?? "";
   const alt = node.attrs?.alt || "image";
-  const rawWidth = node.attrs?.width;
+  const rawW = node.attrs?.width;
+  const rawH = node.attrs?.height;
   const width =
-    typeof rawWidth === "number"
-      ? rawWidth
-      : rawWidth
-        ? parseInt(String(rawWidth), 10)
-        : NaN;
+    typeof rawW === "number" ? rawW : rawW ? parseInt(String(rawW), 10) : NaN;
+  const height =
+    typeof rawH === "number" ? rawH : rawH ? parseInt(String(rawH), 10) : NaN;
 
   let target = src;
   if (localPath) {
@@ -201,8 +278,16 @@ function formatImageMarkdown(node: JSONContent): string {
     target = /\s/.test(normalized) ? encodeURI(normalized) : normalized;
   }
 
-  if (!Number.isNaN(width) && width > 0) {
-    return `<img src="${escapeAttr(target)}" alt="${escapeAttr(alt)}" width="${Math.round(width)}" />`;
+  const hasW = !Number.isNaN(width) && width > 0;
+  const hasH = !Number.isNaN(height) && height > 0;
+  if (hasW || hasH) {
+    const dims = [
+      hasW ? `width="${Math.round(width)}"` : "",
+      hasH ? `height="${Math.round(height)}"` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    return `<img src="${escapeAttr(target)}" alt="${escapeAttr(alt)}" ${dims} />`;
   }
   return `![${alt}](${target})`;
 }
@@ -247,14 +332,34 @@ function serializeTableCellBlocks(blocks: JSONContent[] | undefined): string[] {
   const parts: string[] = [];
   for (const b of blocks) {
     switch (b.type) {
-      case "paragraph":
-      case "heading": {
+      case "paragraph": {
         const text = serializeInline(b.content).trim();
         if (text) parts.push(text.replace(/\n+/g, "<br>"));
         break;
       }
+      case "heading": {
+        const text = serializeInline(b.content).trim();
+        if (text) {
+          const single = text.replace(/\n+/g, "<br>");
+          parts.push(single.startsWith("**") ? single : `**${single}**`);
+        }
+        break;
+      }
       case "image": {
         parts.push(formatImageMarkdown(b));
+        break;
+      }
+      case "imageRow": {
+        const rowImgs = (b.content ?? []).map((img) => formatImageMarkdown(img)).filter(Boolean);
+        if (rowImgs.length > 0) parts.push(rowImgs.join(" "));
+        break;
+      }
+      case "columnLayout": {
+        // Nested layouts linearize cleanly inside an outer GFM table cell without breaking row syntax
+        const subParts = (b.content ?? [])
+          .flatMap((col) => serializeTableCellBlocks(col.content))
+          .filter(Boolean);
+        parts.push(...subParts);
         break;
       }
       case "mathInline": {
@@ -331,14 +436,22 @@ function serializeBlocks(nodes: JSONContent[] | undefined, listDepth = 0): strin
     if (
       node.type === "text" ||
       node.type === "mathInline" ||
-      node.type === "hardBreak" ||
-      node.type === "image"
+      node.type === "hardBreak"
     ) {
       inlineBuf.push(node);
       continue;
     }
     flushInline();
     switch (node.type) {
+      case "image": {
+        out.push(formatImageMarkdown(node), "");
+        break;
+      }
+      case "imageRow": {
+        const rowImgs = (node.content ?? []).map((img) => formatImageMarkdown(img)).filter(Boolean);
+        if (rowImgs.length > 0) out.push(rowImgs.join(" "), "");
+        break;
+      }
       case "heading": {
         const lvl = node.attrs?.level ?? 1;
         const text = serializeInline(node.content).trim();
@@ -448,6 +561,24 @@ function serializeBlocks(nodes: JSONContent[] | undefined, listDepth = 0): strin
             out.push(`| ${alignments.join(" | ")} |`);
           }
         });
+        out.push("");
+        break;
+      }
+      case "columnLayout": {
+        const cols = node.content ?? [];
+        if (cols.length === 0) break;
+        const headers = cols.map(() => " ").join(" | ");
+        const aligns = cols.map(() => ":---").join(" | ");
+        const cells = cols.map((col) => {
+          const txt = serializeTableCellBlocks(col.content)
+            .filter(Boolean)
+            .join("<br>")
+            .replace(/\\?\|/g, "\\|");
+          return txt || " ";
+        });
+        out.push(`| ${headers} |`);
+        out.push(`| ${aligns} |`);
+        out.push(`| ${cells.join(" | ")} |`);
         out.push("");
         break;
       }

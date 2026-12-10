@@ -47,7 +47,7 @@ body,
   font-size: 15px;
   line-height: 1.65;
   min-height: 100%;
-  padding: 16px 0 120px 0;
+  padding: 16px 0 65vh 0;
   user-select: text;
 }
 
@@ -280,11 +280,29 @@ body,
   cursor: pointer;
 }
 
+.folium-editor .tableWrapper {
+  position: relative;
+  margin: 12px 0;
+}
+
+.folium-editor .tableWrapper::before {
+  content: "";
+  position: absolute;
+  left: -32px;
+  top: 0;
+  bottom: 0;
+  width: 32px;
+}
+
 .folium-editor table {
   border-collapse: collapse;
   width: 100%;
   margin: 12px 0;
   background: #1e1e1e;
+}
+
+.folium-editor .tableWrapper > table {
+  margin: 0;
 }
 
 .folium-editor th,
@@ -305,6 +323,192 @@ body,
   background: rgba(180, 142, 173, 0.16);
 }
 
+.folium-editor .ProseMirror-gapcursor:after {
+  border-top: 1px solid #b48ead;
+}
+
+.folium-editor .folium-block-del-btn {
+  position: absolute;
+  left: -28px;
+  top: 8px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid #352541;
+  background-color: #1b1720;
+  color: #b48ead;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 5;
+  transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.folium-editor .tableWrapper:hover .folium-block-del-btn,
+.folium-editor .folium-col-wrap:hover .folium-block-del-btn,
+.folium-editor .folium-col-wrap.ProseMirror-selectednode .folium-block-del-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.folium-editor .folium-block-del-btn:hover {
+  background-color: #3a1f28;
+  border-color: #bf616a;
+  color: #f38ba8;
+}
+
+.folium-editor .folium-col-wrap {
+  position: relative;
+  margin: 12px 0;
+}
+
+.folium-editor .folium-col-wrap::before {
+  content: "";
+  position: absolute;
+  left: -32px;
+  top: 0;
+  bottom: 0;
+  width: 32px;
+}
+
+.folium-editor .folium-col-layout {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 10px;
+  padding: 10px;
+  margin: 0;
+  background-color: #161616;
+  border: 1px solid #2b2b2b;
+  border-radius: 10px;
+}
+
+.folium-editor .folium-col-cell {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 54px;
+  padding: 10px 12px;
+  background-color: #1c1c1c;
+  border: 1px solid #2e2e2e;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 4px;
+}
+
+.folium-editor .folium-col-cell[data-mode="image"],
+.folium-editor .folium-col-cell[data-mode="choose"],
+.folium-editor .folium-col-cell:has(> .folium-img-wrap) {
+  align-items: center;
+  justify-content: center;
+}
+
+.folium-editor .folium-col-cell[data-mode="text"] {
+  align-items: stretch;
+  justify-content: flex-start;
+}
+
+.folium-editor .folium-col-cell > .folium-img-wrap {
+  margin: 0;
+}
+
+.folium-editor .folium-col-chooser {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 4px;
+}
+
+.folium-editor .folium-col-choice-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid #383838;
+  background-color: #232323;
+  color: #cfcfcf;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.folium-editor .folium-col-choice-btn:hover {
+  background-color: #2d2036;
+  border-color: #6b4e7b;
+  color: #ffffff;
+}
+
+.folium-editor .folium-col-img-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 12px 4px;
+}
+
+.folium-editor .folium-col-add-img-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px dashed #4a315a;
+  background-color: #211a26;
+  color: #d8bfd8;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 120ms ease;
+}
+
+.folium-editor .folium-col-add-img-btn:hover {
+  background-color: #2d2036;
+  border-color: #b48ead;
+  color: #ffffff;
+  transform: scale(1.04);
+}
+
+.folium-editor .folium-col-cell[data-mode="text"] > p.is-empty:only-child::before {
+  content: "Text column...";
+  color: #555555;
+  float: left;
+  height: 0;
+  pointer-events: none;
+  font-size: 13px;
+}
+
+.folium-editor .folium-col-cell:focus-within {
+  border-color: #4a315a;
+}
+
+.folium-editor .folium-col-cell > *:first-child {
+  margin-top: 0;
+}
+
+.folium-editor .folium-col-cell > *:last-child {
+  margin-bottom: 0;
+}
+
+.folium-editor .folium-image-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 8px 0;
+}
+
+.folium-editor .folium-image-row .folium-img-wrap {
+  margin: 0;
+}
+
 .folium-editor img {
   max-width: 100%;
   border-radius: 6px;
@@ -313,10 +517,9 @@ body,
 
 .folium-editor .folium-img-wrap {
   position: relative;
-  display: inline-block;
-  vertical-align: top;
+  width: fit-content;
   max-width: 100%;
-  margin: 4px 8px 4px 0;
+  margin: 6px 0;
   border-radius: 6px;
   line-height: 0;
   user-select: none;
@@ -361,20 +564,43 @@ body,
 
 .folium-editor .folium-img-resize-handle {
   position: absolute;
-  right: 5px;
-  bottom: 5px;
-  width: 12px;
-  height: 12px;
-  border-radius: 3px;
-  background-color: rgba(24, 20, 30, 0.88);
+  border-radius: 999px;
+  background-color: #24192c;
   border: 1.5px solid #b48ead;
-  cursor: nwse-resize;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 120ms ease, background-color 120ms ease;
+  transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease;
+  z-index: 3;
 }
 
-.folium-editor .folium-img-wrap:hover .folium-img-resize-handle,
+.folium-editor .folium-img-resize-r {
+  right: -5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 8px;
+  height: 30px;
+  cursor: ew-resize;
+}
+
+.folium-editor .folium-img-resize-b {
+  bottom: -5px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 30px;
+  height: 8px;
+  cursor: ns-resize;
+}
+
+.folium-editor .folium-img-resize-br {
+  right: -5px;
+  bottom: -5px;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  cursor: nwse-resize;
+}
+
+/* Resize handles appear ONLY after clicking/selecting the image (never on hover alone) */
 .folium-editor .folium-img-wrap.ProseMirror-selectednode .folium-img-resize-handle,
 .folium-editor .folium-img-wrap.is-resizing .folium-img-resize-handle {
   opacity: 1;

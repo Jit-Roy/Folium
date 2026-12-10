@@ -1,37 +1,91 @@
+import { Node as TiptapNode, mergeAttributes } from "@tiptap/core";
 import Image from "@tiptap/extension-image";
 import { NodeSelection } from "@tiptap/pm/state";
 
+type ResizeMode = "right" | "bottom" | "corner";
+
+function parsePxAttr(el: HTMLElement, attrName: "width" | "height"): number | null {
+  const raw = el.getAttribute(attrName);
+  if (raw) {
+    const parsed = parseInt(raw, 10);
+    if (!Number.isNaN(parsed) && parsed > 0) return parsed;
+  }
+  const styleVal = el.style?.[attrName];
+  if (styleVal && styleVal.endsWith("px")) {
+    const parsed = parseInt(styleVal, 10);
+    if (!Number.isNaN(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
+export const ImageRow = TiptapNode.create({
+  name: "imageRow",
+  group: "block",
+  content: "image+",
+  isolating: true,
+
+  parseHTML() {
+    return [{ tag: 'div[data-folium-image-row="true"]' }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return [
+      "div",
+      mergeAttributes(HTMLAttributes, {
+        "data-folium-image-row": "true",
+        class: "folium-image-row",
+      }),
+      0,
+    ];
+  },
+});
+
 export const FoliumImage = Image.extend({
-  inline: true,
-  group: "inline",
+  inline: false,
+  group: "block",
   selectable: true,
   draggable: false,
+
+  parseHTML() {
+    return [
+      {
+        tag: "img[src]",
+        getAttrs: (el) => {
+          const domEl = el as HTMLElement;
+          const src = domEl.getAttribute("src")?.trim() ?? "";
+          const lp = domEl.getAttribute("data-local-path")?.trim() ?? "";
+          const fa = domEl.getAttribute("data-folium-asset")?.trim() ?? "";
+          if (!src && !lp && !fa) return false;
+          return {};
+        },
+      },
+    ];
+  },
 
   addAttributes() {
     return {
       ...this.parent?.(),
       width: {
         default: null,
-        parseHTML: (el) => {
-          const wAttr = el.getAttribute("width");
-          if (wAttr) {
-            const parsed = parseInt(wAttr, 10);
-            if (!Number.isNaN(parsed) && parsed > 0) return parsed;
-          }
-          const wStyle = el.style?.width;
-          if (wStyle && wStyle.endsWith("px")) {
-            const parsed = parseInt(wStyle, 10);
-            if (!Number.isNaN(parsed) && parsed > 0) return parsed;
-          }
-          return null;
-        },
+        parseHTML: (el) => parsePxAttr(el, "width"),
         renderHTML: (attrs) => {
-          if (!attrs.width) return {};
-          return {
-            width: String(attrs.width),
-            style: `width: ${attrs.width}px; height: auto;`,
-          };
+          const w = attrs.width;
+          const h = attrs.height;
+          if (!w && !h) return {};
+          const parts: string[] = [];
+          if (w) parts.push(`width: ${w}px`);
+          else parts.push("width: auto");
+          if (h) parts.push(`height: ${h}px`);
+          else parts.push("height: auto");
+          const out: Record<string, string> = { style: `${parts.join("; ")};` };
+          if (w) out.width = String(w);
+          return out;
         },
+      },
+      height: {
+        default: null,
+        parseHTML: (el) => parsePxAttr(el, "height"),
+        renderHTML: (attrs) => (attrs.height ? { height: String(attrs.height) } : {}),
       },
       "data-local-path": {
         default: null,
@@ -53,7 +107,7 @@ export const FoliumImage = Image.extend({
       let currentNode = node;
       let isResizing = false;
 
-      const dom = document.createElement("span");
+      const dom = document.createElement("div");
       dom.className = "folium-img-wrap";
       dom.contentEditable = "false";
 
@@ -80,13 +134,8 @@ export const FoliumImage = Image.extend({
           img.removeAttribute("data-folium-asset");
         }
 
-        if (n.attrs.width) {
-          img.style.width = `${n.attrs.width}px`;
-          img.style.height = "auto";
-        } else {
-          img.style.width = "";
-          img.style.height = "";
-        }
+        img.style.width = n.attrs.width ? `${n.attrs.width}px` : "";
+        img.style.height = n.attrs.height ? `${n.attrs.height}px` : n.attrs.width ? "auto" : "";
       };
 
       syncAttrs(currentNode);
@@ -115,91 +164,138 @@ export const FoliumImage = Image.extend({
           editor
             .chain()
             .focus()
-            .command(({ tr }) => {
-              tr.delete(pos, pos + currentNode.nodeSize);
+            .command(({ tr, state }) => {
+              const $p = state.doc.resolve(pos);
+              if ($p.parent.type.name === "imageRow" && $p.parent.childCount <= 1) {
+                tr.delete($p.before(), $p.after());
+              } else if ($p.parent.type.name === "columnCell") {
+                const pType = state.schema.nodes.paragraph;
+                if (pType) {
+                  tr.replaceWith(pos, pos + currentNode.nodeSize, pType.create());
+                } else {
+                  tr.delete(pos, pos + currentNode.nodeSize);
+                }
+              } else {
+                tr.delete(pos, pos + currentNode.nodeSize);
+              }
               return true;
             })
             .run();
         }
       });
 
-      // Corner resize handle (bottom-right)
-      const resizeHandle = document.createElement("span");
-      resizeHandle.className = "folium-img-resize-handle";
-      resizeHandle.title = "Drag to resize image";
+      const createResizeHandle = (mode: ResizeMode, className: string, title: string) => {
+        const handle = document.createElement("span");
+        handle.className = `folium-img-resize-handle ${className}`;
+        handle.title = title;
 
-      resizeHandle.addEventListener("mousedown", (e) => {
-        if (e.button !== 0 || !editor.isEditable || typeof getPos !== "function") return;
-        e.preventDefault();
-        e.stopPropagation();
+        handle.addEventListener("mousedown", (e) => {
+          if (e.button !== 0 || !editor.isEditable || typeof getPos !== "function") return;
+          e.preventDefault();
+          e.stopPropagation();
 
-        const pos = getPos();
-        if (typeof pos !== "number") return;
+          const pos = getPos();
+          if (typeof pos !== "number") return;
 
-        // Ensure node is selected while resizing
-        editor.commands.command(({ tr, dispatch }) => {
-          if (dispatch) {
-            tr.setSelection(NodeSelection.create(tr.doc, pos));
-          }
-          return true;
+          editor.commands.command(({ tr, dispatch }) => {
+            if (dispatch) {
+              tr.setSelection(NodeSelection.create(tr.doc, pos));
+            }
+            return true;
+          });
+
+          isResizing = true;
+          dom.classList.add("is-resizing");
+
+          const rect = img.getBoundingClientRect();
+          const startX = e.clientX;
+          const startY = e.clientY;
+          const startW = Math.max(40, Math.round(rect.width));
+          const startH = Math.max(40, Math.round(rect.height));
+          const aspect = startW > 0 ? startH / startW : 1;
+          const containerEl =
+            dom.parentElement?.classList.contains("folium-image-row")
+              ? dom.parentElement.parentElement
+              : dom.parentElement;
+          const parentW = containerEl?.clientWidth || 1200;
+          const maxW = Math.max(80, parentW - 12);
+          const maxH = 1600;
+
+          let curW = startW;
+          let curH = startH;
+
+          const onMove = (mv: MouseEvent) => {
+            const dx = mv.clientX - startX;
+            const dy = mv.clientY - startY;
+            if (mode === "right") {
+              curW = Math.max(40, Math.min(maxW, Math.round(startW + dx)));
+              curH = startH;
+            } else if (mode === "bottom") {
+              curW = startW;
+              curH = Math.max(40, Math.min(maxH, Math.round(startH + dy)));
+            } else {
+              const delta = Math.abs(dx) >= Math.abs(dy) ? dx : Math.round(dy / (aspect || 1));
+              curW = Math.max(40, Math.min(maxW, Math.round(startW + delta)));
+              curH = Math.max(40, Math.min(maxH, Math.round(curW * aspect)));
+            }
+            img.style.width = `${curW}px`;
+            img.style.height = `${curH}px`;
+          };
+
+          const cleanup = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            window.removeEventListener("blur", onUp);
+            isResizing = false;
+            dom.classList.remove("is-resizing");
+          };
+
+          const onUp = () => {
+            cleanup();
+            const currentPos = typeof getPos === "function" ? getPos() : undefined;
+            if (typeof currentPos !== "number") return;
+            if (curW !== currentNode.attrs.width || curH !== currentNode.attrs.height) {
+              editor
+                .chain()
+                .focus()
+                .command(({ tr }) => {
+                  tr.setNodeMarkup(currentPos, undefined, {
+                    ...currentNode.attrs,
+                    width: curW,
+                    height: curH,
+                  });
+                  tr.setSelection(NodeSelection.create(tr.doc, currentPos));
+                  return true;
+                })
+                .run();
+            }
+          };
+
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+          window.addEventListener("blur", onUp);
         });
 
-        isResizing = true;
-        dom.classList.add("is-resizing");
+        return handle;
+      };
 
-        const startX = e.clientX;
-        const startWidth = img.getBoundingClientRect().width;
-        const parentWidth = dom.parentElement?.clientWidth || 1200;
-        const maxWidth = Math.max(80, parentWidth - 8);
-        let latestWidth = Math.max(48, Math.min(maxWidth, Math.round(startWidth)));
+      const rightHandle = createResizeHandle("right", "folium-img-resize-r", "Drag to resize width");
+      const bottomHandle = createResizeHandle("bottom", "folium-img-resize-b", "Drag to resize height");
+      const cornerHandle = createResizeHandle(
+        "corner",
+        "folium-img-resize-br",
+        "Drag corner to scale",
+      );
 
-        const onMove = (mv: MouseEvent) => {
-          const delta = mv.clientX - startX;
-          latestWidth = Math.max(48, Math.min(maxWidth, Math.round(startWidth + delta)));
-          img.style.width = `${latestWidth}px`;
-          img.style.height = "auto";
-        };
-
-        const cleanup = () => {
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
-          window.removeEventListener("blur", onUp);
-          isResizing = false;
-          dom.classList.remove("is-resizing");
-        };
-
-        const onUp = () => {
-          cleanup();
-          const currentPos = typeof getPos === "function" ? getPos() : undefined;
-          if (typeof currentPos !== "number") return;
-          if (latestWidth !== currentNode.attrs.width) {
-            // Single atomic attribute commit -> reverts cleanly in one Ctrl+Z
-            editor
-              .chain()
-              .focus()
-              .command(({ tr }) => {
-                tr.setNodeMarkup(currentPos, undefined, {
-                  ...currentNode.attrs,
-                  width: latestWidth,
-                });
-                tr.setSelection(NodeSelection.create(tr.doc, currentPos));
-                return true;
-              })
-              .run();
-          }
-        };
-
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
-        window.addEventListener("blur", onUp);
-      });
-
-      // Left-click or right-click selects the image cleanly so Delete / Copy / ContextMenu work anywhere
+      // Left-click or right-click selects the image cleanly
       dom.addEventListener("mousedown", (e) => {
+        const target = e.target as Node | null;
         if (
-          e.target === closeBtn ||
-          closeBtn.contains(e.target as Node) ||
-          e.target === resizeHandle
+          target === closeBtn ||
+          (target && closeBtn.contains(target)) ||
+          target === rightHandle ||
+          target === bottomHandle ||
+          target === cornerHandle
         ) {
           return;
         }
@@ -222,7 +318,9 @@ export const FoliumImage = Image.extend({
       });
 
       dom.appendChild(closeBtn);
-      dom.appendChild(resizeHandle);
+      dom.appendChild(rightHandle);
+      dom.appendChild(bottomHandle);
+      dom.appendChild(cornerHandle);
 
       return {
         dom,
@@ -244,7 +342,12 @@ export const FoliumImage = Image.extend({
           const t = event.target as Node | null;
           if (
             t &&
-            (t === closeBtn || closeBtn.contains(t) || t === resizeHandle || isResizing)
+            (t === closeBtn ||
+              closeBtn.contains(t) ||
+              t === rightHandle ||
+              t === bottomHandle ||
+              t === cornerHandle ||
+              isResizing)
           ) {
             return true;
           }

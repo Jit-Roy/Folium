@@ -179,7 +179,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ dbPath, onClose })
                 <h2 style={pageTitleStyle}>Shortcuts & Editor</h2>
                 <p style={pageDescStyle}>
                   Notes save automatically while typing and flush immediately on tab switch or app
-                  close.
+                  close. Column Split Rule: each column holds either one complete image or text
+                  blocks (never mixed inside a column).
                 </p>
 
                 <div style={{ display: "flex", flexDirection: "column", gap: 2, marginTop: 12 }}>

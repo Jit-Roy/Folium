@@ -8,6 +8,7 @@ import { NotesSidebar } from "./components/NotesSidebar";
 import { SearchOverlay } from "./components/SearchOverlay";
 import { SettingsModal } from "./components/SettingsModal";
 import { SidebarResizer } from "./components/SidebarResizer";
+import { TitleBar } from "./components/TitleBar";
 import type { TopicNode } from "./types";
 
 function parseJsonArray<T>(raw: string | undefined, fallback: T[]): T[] {
@@ -308,7 +309,20 @@ export const App: React.FC = () => {
   const effectiveKnowledgeVisible = knowledgeVisible && !anyOverlayOpen;
 
   if (!hydrated) {
-    return <div style={{ width: "100vw", height: "100vh", backgroundColor: "#121212" }} />;
+    return (
+      <div
+        style={{
+          width: "100vw",
+          height: "100vh",
+          display: "flex",
+          flexDirection: "column",
+          backgroundColor: "#121212",
+        }}
+      >
+        <TitleBar />
+        <div style={{ flex: 1 }} />
+      </div>
+    );
   }
 
   return (
@@ -318,11 +332,14 @@ export const App: React.FC = () => {
         width: "100%",
         height: "100%",
         display: "flex",
+        flexDirection: "column",
         overflow: "hidden",
         backgroundColor: "#121212",
         color: "#ffffff",
       }}
     >
+      <TitleBar />
+      <div style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}>
       {sidePanelVisible && !knowledgeMax ? (
         <>
           <div style={{ width: sideWidth, flexShrink: 0, display: "flex" }}>
@@ -470,6 +487,7 @@ export const App: React.FC = () => {
       {showSettings && (
         <SettingsModal dbPath={dbPath} onClose={() => setShowSettings(false)} />
       )}
+      </div>
     </div>
   );
 };

@@ -388,8 +388,9 @@ pub fn dehydrate_html_and_collect_assets(
 
         let mut resolved_name: Option<String> = None;
         if let Some(a_name) = asset_attr {
-            if !a_name.trim().is_empty() && topic_dir.join(a_name).exists() {
-                resolved_name = Some(a_name.to_string());
+            let candidate = topic_dir.join(a_name);
+            if !a_name.trim().is_empty() && candidate.exists() {
+                resolved_name = ensure_asset_in_topic_dir(&candidate, topic_dir);
             }
         }
         if resolved_name.is_none() {
@@ -804,15 +805,10 @@ pub fn pack_topic_to_path(
 
         let mut sorted_assets: Vec<String> = all_assets.into_iter().collect();
         sorted_assets.sort();
-        let mut packed_hashes: HashSet<String> = HashSet::new();
         for fname in sorted_assets {
             let asset_file = t_dir.join(&fname);
             if asset_file.exists() && asset_file.is_file() {
                 if let Ok(bytes) = std::fs::read(&asset_file) {
-                    let h = sha256_hex(&bytes);
-                    if !packed_hashes.insert(h) {
-                        continue;
-                    }
                     zip.start_file(format!("assets/{}", fname), asset_opts)
                         .map_err(|e| e.to_string())?;
                     zip.write_all(&bytes).map_err(|e| e.to_string())?;

@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { EditorContent, useEditor } from "@tiptap/react";
-import { TextSelection } from "@tiptap/pm/state";
+import { EditorContent, useEditor, type Editor } from "@tiptap/react";
+import { NodeSelection, TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import Underline from "@tiptap/extension-underline";
 import Link from "@tiptap/extension-link";
 import Placeholder from "@tiptap/extension-placeholder";
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
-import Table from "@tiptap/extension-table";
+import Table, { TableView } from "@tiptap/extension-table";
 import TableRow from "@tiptap/extension-table-row";
 import TableHeader from "@tiptap/extension-table-header";
 import TableCell from "@tiptap/extension-table-cell";
@@ -20,6 +20,7 @@ import {
   ClipboardPaste,
   Code,
   Columns,
+  Columns3,
   Copy,
   FileCode2,
   FileOutput,
@@ -36,6 +37,7 @@ import {
   Package,
   PanelRight,
   Pin,
+  Plus,
   Quote,
   Rows,
   Scissors,
@@ -50,9 +52,15 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import {
+  ColumnCell,
+  ColumnLayout,
+  type ColumnLayoutPreset,
+  type ColumnMode,
+} from "../lib/columnLayoutExtension";
 import { openDarkPrompt } from "../lib/darkPrompt";
 import { FoliumHorizontalRule } from "../lib/horizontalRuleExtension";
-import { FoliumImage } from "../lib/imageExtension";
+import { FoliumImage, ImageRow } from "../lib/imageExtension";
 import { MathBlock, MathInline } from "../lib/katexExtension";
 import {
   looksLikeMarkdownOrMath,
@@ -70,6 +78,21 @@ const SECTION_ITEMS: { key: SectionType; label: string; icon: React.ReactNode }[
   { key: "RESOURCES", label: "RESOURCES", icon: <LinkIcon size={16} /> },
   { key: "SUB TOPICS", label: "SUB TOPICS", icon: <GitBranch size={16} /> },
 ];
+
+class FoliumTableView extends TableView {
+  constructor(node: any, cellMinWidth: number) {
+    super(node, cellMinWidth);
+    this.dom.style.position = "relative";
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "folium-block-del-btn folium-table-del-btn";
+    delBtn.contentEditable = "false";
+    delBtn.title = "Delete Table";
+    delBtn.innerHTML =
+      '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>';
+    this.dom.appendChild(delBtn);
+  }
+}
 
 const AlignableTableHeader = TableHeader.extend({
   addAttributes() {
@@ -199,6 +222,96 @@ async function hydrateClipboardHtmlImages(html: string, topicId: number | null):
   return doc.body.innerHTML;
 }
 
+function insertImagesSmart(ed: Editor, imgNodes: Record<string, any>[]) {
+  if (imgNodes.length === 0) return;
+  const sel = ed.state.selection;
+  const { $from } = sel;
+
+  // Enforce column split rule: each column holds EITHER 1 complete image OR text blocks.
+  for (let d = $from.depth; d > 0; d--) {
+    if ($from.node(d).type.name === "columnCell") {
+      const cellNode = $from.node(d);
+      const cellStart = $from.start(d);
+      const cellEnd = $from.end(d);
+      const isEmptyTextCell =
+        cellNode.childCount === 1 &&
+        cellNode.firstChild?.type.name === "paragraph" &&
+        cellNode.firstChild.content.size === 0;
+
+      if (imgNodes.length === 1 && isEmptyTextCell) {
+        const cellPos = $from.before(d);
+        const imgType = ed.state.schema.nodes.image;
+        const created = imgType?.create(imgNodes[0].attrs ?? {});
+        if (created) {
+          const tr = ed.state.tr;
+          tr.setNodeMarkup(cellPos, undefined, { ...cellNode.attrs, mode: "image" });
+          tr.replaceWith(cellStart, cellEnd, created);
+          ed.view.dispatch(tr);
+          ed.view.focus();
+          return;
+        }
+      }
+
+      // Column already occupied (image or text): add each image into its own Image Column
+      const layoutNode = d > 1 ? $from.node(d - 1) : null;
+      const room = layoutNode ? Math.max(0, 6 - layoutNode.childCount) : 0;
+      if (room >= imgNodes.length && d > 1) {
+        const layoutEndPos = $from.end(d - 1);
+        const newCells = imgNodes.map((n) => ({
+          type: "columnCell",
+          attrs: { weight: 1, mode: "image" },
+          content: [n],
+        }));
+        ed.chain().focus().insertContentAt(layoutEndPos, newCells).run();
+        return;
+      }
+
+      // If layout already has 6 columns, insert after the layout cleanly
+      const layoutDepth = d - 1;
+      const afterLayout = layoutDepth >= 0 ? $from.after(layoutDepth) : ed.state.doc.content.size;
+      const payload =
+        imgNodes.length >= 2
+          ? [{ type: "imageRow", content: imgNodes }, { type: "paragraph" }]
+          : [imgNodes[0], { type: "paragraph" }];
+      ed.chain().focus().insertContentAt(afterLayout, payload).run();
+      return;
+    }
+  }
+
+  if (imgNodes.length === 1 && sel instanceof NodeSelection && sel.node.type.name === "image") {
+    const pos = sel.from;
+    const $pos = ed.state.doc.resolve(pos);
+    if ($pos.parent.type.name === "imageRow") {
+      ed.chain()
+        .focus()
+        .insertContentAt(pos + sel.node.nodeSize, imgNodes[0])
+        .run();
+      return;
+    }
+    ed.chain()
+      .focus()
+      .insertContentAt(
+        { from: sel.from, to: sel.to },
+        { type: "imageRow", content: [sel.node.toJSON(), imgNodes[0]] },
+      )
+      .run();
+    return;
+  }
+
+  if (imgNodes.length >= 2) {
+    ed.chain()
+      .focus()
+      .insertContent([{ type: "imageRow", content: imgNodes }, { type: "paragraph" }])
+      .run();
+    return;
+  }
+
+  ed.chain()
+    .focus()
+    .insertContent([imgNodes[0], { type: "paragraph" }])
+    .run();
+}
+
 interface Props {
   openTabIds: number[];
   activeTopicId: number | null;
@@ -249,12 +362,12 @@ export const NoteEditorView: React.FC<Props> = ({
   const [showFind, setShowFind] = useState(false);
   const [findText, setFindText] = useState("");
   const [replaceText, setReplaceText] = useState("");
-  const [showMarkdownModal, setShowMarkdownModal] = useState(false);
-  const [markdownDraft, setMarkdownDraft] = useState("");
+  const [showColumnMenu, setShowColumnMenu] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuEntry[] } | null>(
     null,
   );
+  const columnMenuRef = useRef<HTMLDivElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
   const saveTimerRef = useRef<number | null>(null);
@@ -280,8 +393,8 @@ export const NoteEditorView: React.FC<Props> = ({
   const isLocked = activeTopicId ? lockedIds.includes(activeTopicId) : false;
 
   useEffect(() => {
-    onOverlayOpenChange?.(showMarkdownModal);
-  }, [showMarkdownModal, onOverlayOpenChange]);
+    onOverlayOpenChange?.(showColumnMenu || showExportMenu);
+  }, [showColumnMenu, showExportMenu, onOverlayOpenChange]);
 
   const extractOutline = useCallback(
     (doc: any) => {
@@ -363,15 +476,18 @@ export const NoteEditorView: React.FC<Props> = ({
         HTMLAttributes: { rel: "noopener noreferrer" },
       }),
       FoliumImage,
+      ImageRow,
       Placeholder.configure({
         placeholder: "Start writing, or paste Markdown / ChatGPT / Gemini notes directly...",
       }),
       TaskList,
       TaskItem.configure({ nested: true }),
-      Table.configure({ resizable: true }),
+      Table.configure({ resizable: true, View: FoliumTableView as any }),
       TableRow,
       AlignableTableHeader,
       AlignableTableCell,
+      ColumnLayout,
+      ColumnCell,
       MathInline,
       MathBlock,
     ],
@@ -424,7 +540,7 @@ export const NoteEditorView: React.FC<Props> = ({
           )
             .then((nodes) => {
               if (nodes.length > 0) {
-                editor.chain().focus().insertContent(nodes).run();
+                insertImagesSmart(editor, nodes);
               }
             })
             .catch((err) => console.error("Image paste failed:", err));
@@ -614,7 +730,7 @@ export const NoteEditorView: React.FC<Props> = ({
             }),
           );
           if (nodes.length > 0) {
-            editor.chain().focus().insertContent(nodes).run();
+            insertImagesSmart(editor, nodes);
             return;
           }
         }
@@ -645,10 +761,8 @@ export const NoteEditorView: React.FC<Props> = ({
         return;
       }
     } catch {
-      // Clipboard API might require prompt fallback
+      // Clipboard API empty or unavailable
     }
-    setMarkdownDraft("");
-    setShowMarkdownModal(true);
   };
 
   const handleInsertMath = (displayMode: boolean) => {
@@ -683,18 +797,16 @@ export const NoteEditorView: React.FC<Props> = ({
     if (!path) return;
     const storedPath = await api.saveUploadedImage(path, activeTopicIdRef.current ?? undefined);
     const assetUrl = api.toAssetUrl(storedPath);
-    editor
-      .chain()
-      .focus()
-      .insertContent({
+    insertImagesSmart(editor, [
+      {
         type: "image",
         attrs: {
           src: assetUrl,
           alt: "image",
           "data-local-path": storedPath,
         },
-      })
-      .run();
+      },
+    ]);
   };
 
   const handleInsertLink = () => {
@@ -749,6 +861,52 @@ export const NoteEditorView: React.FC<Props> = ({
       window.removeEventListener("keydown", onKey);
     };
   }, [showExportMenu]);
+
+  useEffect(() => {
+    if (!showColumnMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (columnMenuRef.current && !columnMenuRef.current.contains(e.target as Node)) {
+        setShowColumnMenu(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowColumnMenu(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [showColumnMenu]);
+
+  useEffect(() => {
+    const onPickColImg = async (e: Event) => {
+      const detail = (e as CustomEvent<{ cellPos?: number }>).detail;
+      if (!editor || !editor.isEditable || typeof detail?.cellPos !== "number") return;
+      const cellPos = detail.cellPos;
+      const path = await api.pickImageFile();
+      if (!path) return;
+      const storedPath = await api.saveUploadedImage(path, activeTopicIdRef.current ?? undefined);
+      const assetUrl = api.toAssetUrl(storedPath);
+      const cellNode = editor.state.doc.nodeAt(cellPos);
+      if (!cellNode || cellNode.type.name !== "columnCell") return;
+      const imgType = editor.state.schema.nodes.image;
+      if (!imgType) return;
+      const imgNode = imgType.create({
+        src: assetUrl,
+        alt: "image",
+        "data-local-path": storedPath,
+      });
+      const tr = editor.state.tr;
+      tr.setNodeMarkup(cellPos, undefined, { ...cellNode.attrs, mode: "image" });
+      tr.replaceWith(cellPos + 1, cellPos + cellNode.nodeSize - 1, imgNode);
+      editor.view.dispatch(tr);
+      editor.view.focus();
+    };
+    window.addEventListener("folium:pick-column-image", onPickColImg);
+    return () => window.removeEventListener("folium:pick-column-image", onPickColImg);
+  }, [editor]);
 
   const handleExportMarkdown = async (targetTopicId: number) => {
     await flushPendingSave();
@@ -889,7 +1047,37 @@ ${body}
   };
 
   const handleCanvasEmptySpaceMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || e.shiftKey || !editor || !editor.isEditable) return;
+    if (e.button !== 0 || !editor || !editor.isEditable) return;
+
+    const targetEl = e.target as HTMLElement | null;
+    const delTableBtn = targetEl?.closest?.(".folium-table-del-btn");
+    if (delTableBtn) {
+      const wrapper = delTableBtn.closest(".tableWrapper");
+      const tableEl = wrapper?.querySelector("table") ?? wrapper;
+      if (tableEl) {
+        e.preventDefault();
+        e.stopPropagation();
+        try {
+          const rawPos = editor.view.posAtDOM(tableEl, 0);
+          const $p = editor.state.doc.resolve(rawPos);
+          for (let d = $p.depth; d >= 1; d--) {
+            if ($p.node(d).type.name === "table") {
+              editor.view.dispatch(editor.state.tr.delete($p.before(d), $p.after(d)));
+              return;
+            }
+          }
+          const nodeAfter = $p.nodeAfter;
+          if (nodeAfter?.type.name === "table") {
+            editor.view.dispatch(editor.state.tr.delete(rawPos, rawPos + nodeAfter.nodeSize));
+          }
+        } catch {
+          // Ignore unmapped DOM position
+        }
+        return;
+      }
+    }
+
+    if (e.shiftKey) return;
     // Ignore clicks on the vertical scrollbar
     const containerRect = e.currentTarget.getBoundingClientRect();
     if (e.clientX > containerRect.left + e.currentTarget.clientWidth) return;
@@ -922,6 +1110,21 @@ ${body}
   };
 
   const inTable = Boolean(editor?.isActive("table"));
+  const inColumns = Boolean(editor?.isActive("columnLayout"));
+
+  let activeColumnMode: ColumnMode | null = null;
+  if (inColumns && editor) {
+    const { $from } = editor.state.selection;
+    for (let d = $from.depth; d > 0; d--) {
+      if ($from.node(d).type.name === "columnCell") {
+        const node = $from.node(d);
+        const hasImg = node.childCount === 1 && node.firstChild?.type.name === "image";
+        const modeAttr = node.attrs?.mode as ColumnMode | undefined;
+        activeColumnMode = hasImg ? "image" : modeAttr || "text";
+        break;
+      }
+    }
+  }
 
   const openTabContextMenu = (e: React.MouseEvent, id: number) => {
     e.preventDefault();
@@ -988,6 +1191,20 @@ ${body}
     e.preventDefault();
     e.stopPropagation();
     if (!editor) return;
+    const targetEl = e.target as HTMLElement | null;
+
+    // Ensure right-clicking inside a chooser / empty image column selects that column cleanly
+    const colCellEl = targetEl?.closest?.(".folium-col-cell") as HTMLElement | null;
+    if (colCellEl && !editor.isActive("columnLayout")) {
+      try {
+        const pos = editor.view.posAtDOM(colCellEl, 0);
+        const $pos = editor.state.doc.resolve(Math.min(pos + 1, editor.state.doc.content.size));
+        editor.view.dispatch(editor.state.tr.setSelection(TextSelection.near($pos)));
+      } catch {
+        // Ignore unmapped DOM
+      }
+    }
+
     const hasSel = !editor.state.selection.empty;
     const selText = hasSel
       ? sliceToMarkdown(
@@ -995,12 +1212,204 @@ ${body}
         )
       : "";
     const editable = editor.isEditable;
-    const insideTable = editor.isActive("table");
+    const ctxInColumns = editor.isActive("columnLayout") || Boolean(colCellEl);
+    const ctxInsideTable = !ctxInColumns && (editor.isActive("table") || Boolean(targetEl?.closest?.(".tableWrapper")));
     const onHr = editor.isActive("horizontalRule");
     const onImage = editor.isActive("image");
     const imgAttrs = onImage ? editor.getAttributes("image") : null;
 
-    const items: ContextMenuEntry[] = [
+    const resolveColMode = (): ColumnMode => {
+      const { $from } = editor.state.selection;
+      for (let d = $from.depth; d > 0; d--) {
+        if ($from.node(d).type.name === "columnCell") {
+          const n = $from.node(d);
+          const hasImg = n.childCount === 1 && n.firstChild?.type.name === "image";
+          const m = n.attrs?.mode as ColumnMode | undefined;
+          return hasImg ? "image" : m || "text";
+        }
+      }
+      return "text";
+    };
+
+    const items: ContextMenuEntry[] = [];
+
+    if (ctxInColumns) {
+      if (onImage) {
+        items.push({
+          key: "copy-img",
+          label: "Copy Image",
+          icon: <Copy size={13} />,
+          onClick: () => copyImageToClipboard(String(imgAttrs?.src ?? ""), selText),
+        });
+        if (editable && (imgAttrs?.width || imgAttrs?.height)) {
+          items.push({
+            key: "reset-img-size",
+            label: "Reset Image Size",
+            icon: <ImageIcon size={13} />,
+            onClick: () =>
+              editor.chain().focus().updateAttributes("image", { width: null, height: null }).run(),
+          });
+        }
+        if (editable) {
+          items.push({
+            key: "del-img",
+            label: "Delete Image",
+            icon: <Trash2 size={13} />,
+            shortcut: "Del",
+            danger: true,
+            onClick: () => editor.chain().focus().deleteSelection().run(),
+          });
+        }
+        if (editable) items.push({ type: "divider", key: "d-col-img" });
+      }
+      if (editable) {
+        const colMode = resolveColMode();
+        items.push(
+          {
+            key: "col-add",
+            label: "Add Column",
+            icon: <Columns size={13} />,
+            onClick: () => editor.chain().focus().addColumnInLayout().run(),
+          },
+          {
+            key: "col-rem",
+            label: "Remove Current Column",
+            icon: <Minus size={13} />,
+            onClick: () => editor.chain().focus().removeColumnInLayout().run(),
+          },
+          colMode === "image"
+            ? {
+                key: "col-conv-text",
+                label: "Convert Column to Text",
+                icon: <FileText size={13} />,
+                onClick: () => editor.chain().focus().setColumnMode("text").run(),
+              }
+            : {
+                key: "col-conv-img",
+                label: "Convert Column to Image",
+                icon: <ImageIcon size={13} />,
+                onClick: () => editor.chain().focus().setColumnMode("image").run(),
+              },
+          {
+            key: "col-wider",
+            label: "Make Column Wider",
+            icon: <Columns size={13} />,
+            onClick: () => editor.chain().focus().adjustColumnWeight(0.5).run(),
+          },
+          {
+            key: "col-narrower",
+            label: "Make Column Narrower",
+            icon: <Columns size={13} />,
+            onClick: () => editor.chain().focus().adjustColumnWeight(-0.5).run(),
+          },
+          { type: "divider", key: "d-col-del" },
+          {
+            key: "col-del",
+            label: "Delete Column Layout",
+            icon: <Trash2 size={13} />,
+            danger: true,
+            onClick: () => editor.chain().focus().deleteColumnLayout().run(),
+          },
+        );
+      }
+      if (items.length > 0) setCtxMenu({ x: e.clientX, y: e.clientY, items });
+      return;
+    }
+
+    if (ctxInsideTable) {
+      if (onImage) {
+        items.push({
+          key: "copy-img",
+          label: "Copy Image",
+          icon: <Copy size={13} />,
+          onClick: () => copyImageToClipboard(String(imgAttrs?.src ?? ""), selText),
+        });
+        if (editable && (imgAttrs?.width || imgAttrs?.height)) {
+          items.push({
+            key: "reset-img-size",
+            label: "Reset Image Size",
+            icon: <ImageIcon size={13} />,
+            onClick: () =>
+              editor.chain().focus().updateAttributes("image", { width: null, height: null }).run(),
+          });
+        }
+        if (editable) {
+          items.push({
+            key: "del-img",
+            label: "Delete Image",
+            icon: <Trash2 size={13} />,
+            shortcut: "Del",
+            danger: true,
+            onClick: () => editor.chain().focus().deleteSelection().run(),
+          });
+        }
+        if (editable) items.push({ type: "divider", key: "d-tbl-img" });
+      }
+      if (editable) {
+        items.push(
+          {
+            key: "add-row-after",
+            label: "Add Row Below",
+            icon: <Rows size={13} />,
+            onClick: () => editor.chain().focus().addRowAfter().run(),
+          },
+          {
+            key: "add-col-after",
+            label: "Add Column Right",
+            icon: <Columns size={13} />,
+            onClick: () => editor.chain().focus().addColumnAfter().run(),
+          },
+          {
+            key: "del-row",
+            label: "Delete Row",
+            icon: <Minus size={13} />,
+            onClick: () => editor.chain().focus().deleteRow().run(),
+          },
+          {
+            key: "del-col",
+            label: "Delete Column",
+            icon: <Minus size={13} />,
+            onClick: () => editor.chain().focus().deleteColumn().run(),
+          },
+          {
+            key: "hdr-row",
+            label: "Toggle Header Row",
+            icon: <TableIcon size={13} />,
+            onClick: () => editor.chain().focus().toggleHeaderRow().run(),
+          },
+          {
+            key: "align-left",
+            label: "Align Cell Left",
+            icon: <AlignLeft size={13} />,
+            onClick: () => editor.chain().focus().setCellAttribute("textAlign", "left").run(),
+          },
+          {
+            key: "align-center",
+            label: "Align Cell Center",
+            icon: <AlignCenter size={13} />,
+            onClick: () => editor.chain().focus().setCellAttribute("textAlign", "center").run(),
+          },
+          {
+            key: "align-right",
+            label: "Align Cell Right",
+            icon: <AlignRight size={13} />,
+            onClick: () => editor.chain().focus().setCellAttribute("textAlign", "right").run(),
+          },
+          { type: "divider", key: "d-tbl-del" },
+          {
+            key: "del-tbl",
+            label: "Delete Table",
+            icon: <Trash2 size={13} />,
+            danger: true,
+            onClick: () => editor.chain().focus().deleteTable().run(),
+          },
+        );
+      }
+      if (items.length > 0) setCtxMenu({ x: e.clientX, y: e.clientY, items });
+      return;
+    }
+
+    items.push(
       {
         key: "cut",
         label: "Cut",
@@ -1029,16 +1438,6 @@ ${body}
         shortcut: "Ctrl+V",
         disabled: !editable,
         onClick: () => handlePasteFromClipboard(),
-      },
-      {
-        key: "paste-md",
-        label: "Paste Markdown / ChatGPT / Gemini...",
-        icon: <Sparkles size={13} />,
-        disabled: !editable,
-        onClick: () => {
-          setMarkdownDraft("");
-          setShowMarkdownModal(true);
-        },
       },
       { type: "divider", key: "d-ins" },
       {
@@ -1070,7 +1469,14 @@ ${body}
         onClick: () =>
           editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
       },
-    ];
+      {
+        key: "columns-2",
+        label: "Insert Column Split",
+        icon: <Columns3 size={13} />,
+        disabled: !editable,
+        onClick: () => editor.chain().focus().insertColumnLayout("choose").run(),
+      },
+    );
 
     if (onImage) {
       items.push(
@@ -1082,12 +1488,50 @@ ${body}
           onClick: () => copyImageToClipboard(String(imgAttrs?.src ?? ""), selText),
         },
       );
-      if (editable && imgAttrs?.width) {
+      if (editable) {
+        items.push({
+          key: "img-beside-text",
+          label: "Split: Add Text Column Beside Image",
+          icon: <Columns3 size={13} />,
+          onClick: () => {
+            const { from, to } = editor.state.selection;
+            const selNode = editor.state.doc.nodeAt(from);
+            if (!selNode || selNode.type.name !== "image") return;
+            const imgJson = selNode.toJSON();
+            const $from = editor.state.doc.resolve(from);
+            const targetRange =
+              $from.parent.type.name === "imageRow" && $from.parent.childCount <= 1
+                ? { from: $from.before(), to: $from.after() }
+                : { from, to };
+            editor
+              .chain()
+              .focus()
+              .insertContentAt(targetRange, {
+                type: "columnLayout",
+                content: [
+                  {
+                    type: "columnCell",
+                    attrs: { weight: 1, mode: "image" },
+                    content: [imgJson],
+                  },
+                  {
+                    type: "columnCell",
+                    attrs: { weight: 1, mode: "text" },
+                    content: [{ type: "paragraph" }],
+                  },
+                ],
+              })
+              .run();
+          },
+        });
+      }
+      if (editable && (imgAttrs?.width || imgAttrs?.height)) {
         items.push({
           key: "reset-img-size",
           label: "Reset Image Size",
           icon: <ImageIcon size={13} />,
-          onClick: () => editor.chain().focus().updateAttributes("image", { width: null }).run(),
+          onClick: () =>
+            editor.chain().focus().updateAttributes("image", { width: null, height: null }).run(),
         });
       }
       if (editable) {
@@ -1100,43 +1544,6 @@ ${body}
           onClick: () => editor.chain().focus().deleteSelection().run(),
         });
       }
-    }
-
-    if (insideTable && editable) {
-      items.push(
-        { type: "divider", key: "d-tbl" },
-        {
-          key: "add-row-after",
-          label: "Table: Add Row Below",
-          icon: <Rows size={13} />,
-          onClick: () => editor.chain().focus().addRowAfter().run(),
-        },
-        {
-          key: "add-col-after",
-          label: "Table: Add Column Right",
-          icon: <Columns size={13} />,
-          onClick: () => editor.chain().focus().addColumnAfter().run(),
-        },
-        {
-          key: "del-row",
-          label: "Table: Delete Row",
-          icon: <Minus size={13} />,
-          onClick: () => editor.chain().focus().deleteRow().run(),
-        },
-        {
-          key: "del-col",
-          label: "Table: Delete Column",
-          icon: <Minus size={13} />,
-          onClick: () => editor.chain().focus().deleteColumn().run(),
-        },
-        {
-          key: "del-tbl",
-          label: "Table: Delete Table",
-          icon: <Trash2 size={13} />,
-          danger: true,
-          onClick: () => editor.chain().focus().deleteTable().run(),
-        },
-      );
     }
 
     if (onHr && editable) {
@@ -1460,6 +1867,99 @@ ${body}
             >
               <TableIcon size={14} />
             </ToolBtn>
+            <div ref={columnMenuRef} style={{ position: "relative" }}>
+              <ToolBtn
+                title="Insert Column Split"
+                active={inColumns || showColumnMenu}
+                onClick={() => setShowColumnMenu((v) => !v)}
+              >
+                <Columns3 size={14} />
+              </ToolBtn>
+
+              {showColumnMenu && (
+                <div
+                  style={{
+                    position: "absolute",
+                    top: "calc(100% + 6px)",
+                    left: 0,
+                    width: 230,
+                    backgroundColor: "#1b1b1b",
+                    border: "1px solid #303030",
+                    borderRadius: 8,
+                    padding: 5,
+                    boxShadow: "0 14px 34px rgba(0, 0, 0, 0.72)",
+                    zIndex: 120,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 2,
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      color: "#888888",
+                      padding: "4px 8px 3px 8px",
+                    }}
+                  >
+                    Insert Column Split
+                  </div>
+                  {(
+                    [
+                      {
+                        preset: "choose",
+                        label: "Default (Choose per Column)",
+                        sub: "Column / Image buttons inside each",
+                      },
+                      {
+                        preset: "img-text",
+                        label: "Image + Text",
+                        sub: "Left image, right text",
+                      },
+                      {
+                        preset: "text-img",
+                        label: "Text + Image",
+                        sub: "Left text, right image",
+                      },
+                      {
+                        preset: "text-text",
+                        label: "Text + Text",
+                        sub: "Two text columns",
+                      },
+                      {
+                        preset: "img-img",
+                        label: "Image + Image",
+                        sub: "Two image columns",
+                      },
+                    ] as { preset: ColumnLayoutPreset; label: string; sub: string }[]
+                  ).map((opt) => (
+                    <button
+                      key={opt.preset}
+                      type="button"
+                      onClick={() => {
+                        setShowColumnMenu(false);
+                        editor?.chain().focus().insertColumnLayout(opt.preset).run();
+                      }}
+                      style={exportMenuItemStyle}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.backgroundColor = "#2d2036";
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.backgroundColor = "transparent";
+                      }}
+                    >
+                      <Columns3 size={14} color="#b48ead" style={{ flexShrink: 0 }} />
+                      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: "#ffffff" }}>
+                          {opt.label}
+                        </span>
+                        <span style={{ fontSize: 10, color: "#888888" }}>{opt.sub}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             <ToolBtn title="Insert Link" active={Boolean(editor?.isActive("link"))} onClick={handleInsertLink}>
               <LinkIcon size={14} />
             </ToolBtn>
@@ -1602,6 +2102,84 @@ ${body}
             {/* Canvas Stack */}
             <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
 
+          {/* Contextual Column Layout Bar when cursor is inside a multi-column layout */}
+          {inColumns && editor && (
+            <div
+              style={{
+                padding: "4px 16px",
+                backgroundColor: "#1d1822",
+                borderBottom: "1px solid #352541",
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                flexWrap: "wrap",
+                fontSize: 11.5,
+              }}
+            >
+              <span style={{ color: "#b48ead", fontWeight: 600, marginRight: 2 }}>Columns:</span>
+              <span
+                style={{
+                  fontSize: 10.5,
+                  color: "#d4bfd9",
+                  backgroundColor: "#2a1f33",
+                  border: "1px solid #443055",
+                  borderRadius: 4,
+                  padding: "2px 7px",
+                  marginRight: 4,
+                }}
+              >
+                Rule: 1 Image OR Text per column
+              </span>
+              <button
+                onClick={() => editor.chain().focus().addColumnInLayout().run()}
+                style={tblBtnStyle}
+              >
+                <Plus size={12} /> Add Column
+              </button>
+              <button
+                onClick={() => editor.chain().focus().removeColumnInLayout().run()}
+                style={tblBtnStyle}
+              >
+                -Col
+              </button>
+              {activeColumnMode === "image" ? (
+                <button
+                  onClick={() => editor.chain().focus().setColumnMode("text").run()}
+                  style={tblBtnStyle}
+                >
+                  <FileText size={12} /> Convert to Text
+                </button>
+              ) : (
+                <button
+                  onClick={() => editor.chain().focus().setColumnMode("image").run()}
+                  style={tblBtnStyle}
+                >
+                  <ImageIcon size={12} /> Convert to Image
+                </button>
+              )}
+              <button
+                title="Make Current Column Wider"
+                onClick={() => editor.chain().focus().adjustColumnWeight(0.5).run()}
+                style={tblBtnStyle}
+              >
+                Wider
+              </button>
+              <button
+                title="Make Current Column Narrower"
+                onClick={() => editor.chain().focus().adjustColumnWeight(-0.5).run()}
+                style={tblBtnStyle}
+              >
+                Narrower
+              </button>
+              <button
+                onClick={() => editor.chain().focus().deleteColumnLayout().run()}
+                style={{ ...tblBtnStyle, color: "#bf616a" }}
+              >
+                <Trash2 size={12} /> Delete Layout
+              </button>
+            </div>
+          )}
+
           {/* Contextual Table Controls Bar when cursor is inside a table */}
           {inTable && editor && (
             <div
@@ -1714,7 +2292,7 @@ ${body}
           <div
             onMouseDownCapture={handleCanvasEmptySpaceMouseDown}
             onContextMenu={openCanvasContextMenu}
-            style={{ flex: 1, overflowY: "auto", padding: "12px 36px 24px 36px" }}
+            style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "12px 36px 24px 36px" }}
           >
             <div style={{ width: "100%" }}>
               {/* Topic Title */}
@@ -1756,100 +2334,6 @@ ${body}
             </div>
           </div>
         </>
-      )}
-
-      {/* Paste Markdown / ChatGPT Dialog */}
-      {showMarkdownModal && (
-        <div
-          onClick={() => setShowMarkdownModal(false)}
-          style={{
-            position: "fixed",
-            inset: 0,
-            backgroundColor: "rgba(0,0,0,0.65)",
-            zIndex: 95,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: 640,
-              maxWidth: "92vw",
-              backgroundColor: "#1b1b1b",
-              border: "1px solid #333333",
-              borderRadius: 10,
-              padding: 18,
-              display: "flex",
-              flexDirection: "column",
-              gap: 10,
-            }}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontSize: 14, fontWeight: 700 }}>
-                Paste ChatGPT / Gemini / Markdown Notes
-              </span>
-              <button
-                onClick={() => setShowMarkdownModal(false)}
-                style={{ border: "none", background: "transparent", color: "#888888", cursor: "pointer" }}
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div style={{ fontSize: 12, color: "#888888" }}>
-              Supports Markdown headings, lists, tables, fenced code blocks, ChatGPT{" "}
-              <code>\[...\]</code> / <code>\(...\)</code> and Gemini <code>$...$</code> /{" "}
-              <code>$$...$$</code> math.
-            </div>
-            <textarea
-              autoFocus
-              rows={12}
-              value={markdownDraft}
-              onChange={(e) => setMarkdownDraft(e.target.value)}
-              placeholder="Paste copied ChatGPT, Gemini, or Markdown text here..."
-              style={{
-                backgroundColor: "#121212",
-                border: "1px solid #333333",
-                borderRadius: 8,
-                color: "#ffffff",
-                padding: 12,
-                fontFamily: "Consolas, monospace",
-                fontSize: 12.5,
-                resize: "vertical",
-              }}
-            />
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-              <button onClick={() => setShowMarkdownModal(false)} style={tblBtnStyle}>
-                Cancel
-              </button>
-              <button
-                onClick={() => {
-                  if (editor && markdownDraft.trim()) {
-                    editor
-                      .chain()
-                      .focus()
-                      .insertContent(markdownAndLatexToHtml(markdownDraft, resolvePasteImage))
-                      .run();
-                  }
-                  setShowMarkdownModal(false);
-                }}
-                style={{
-                  border: "none",
-                  borderRadius: 6,
-                  backgroundColor: "#7c4dff",
-                  color: "#ffffff",
-                  padding: "6px 14px",
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  cursor: "pointer",
-                }}
-              >
-                Insert Rendered Note
-              </button>
-            </div>
-          </div>
-        </div>
       )}
 
       {ctxMenu && (
