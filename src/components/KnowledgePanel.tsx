@@ -6,7 +6,6 @@ import {
   Maximize2,
   Minimize2,
   Monitor,
-  X,
 } from "lucide-react";
 import { api } from "../api";
 
@@ -18,11 +17,11 @@ export interface OutlineEntry {
 
 interface KnowledgePanelProps {
   visible: boolean;
+  suspendWebview?: boolean;
   maximized: boolean;
   activeTab: "REFERENCE" | "OUTLINE";
   onChangeTab: (tab: "REFERENCE" | "OUTLINE") => void;
   onToggleMaximize: () => void;
-  onClose: () => void;
   outlineItems: OutlineEntry[];
   onJumpToPos: (pos: number) => void;
   initialRefUrl?: string;
@@ -40,11 +39,11 @@ function normalizeUrl(raw: string): string {
 
 export const KnowledgePanel: React.FC<KnowledgePanelProps> = ({
   visible,
+  suspendWebview = false,
   maximized,
   activeTab,
   onChangeTab,
   onToggleMaximize,
-  onClose,
   outlineItems,
   onJumpToPos,
   initialRefUrl = "",
@@ -58,7 +57,8 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = ({
   // Sync native WebView2 child window bounds whenever panel visibility/tab/size changes
   useEffect(() => {
     const syncBounds = () => {
-      const shouldShow = visible && activeTab === "REFERENCE" && loadedUrl !== null;
+      const shouldShow =
+        visible && !suspendWebview && activeTab === "REFERENCE" && loadedUrl !== null;
       const rect = browserSlotRef.current?.getBoundingClientRect();
       if (rect && rect.width > 50 && rect.height > 50) {
         api
@@ -77,7 +77,7 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = ({
       obs.disconnect();
       window.removeEventListener("resize", syncBounds);
     };
-  }, [visible, maximized, activeTab, loadedUrl]);
+  }, [visible, suspendWebview, maximized, activeTab, loadedUrl]);
 
   useEffect(() => {
     if (restoredUrlOnceRef.current) return;
@@ -180,9 +180,6 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = ({
           style={hdrBtn}
         >
           {maximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-        </button>
-        <button className="icon-hover-btn" title="Hide panel" onClick={onClose} style={hdrBtn}>
-          <X size={15} />
         </button>
       </div>
 

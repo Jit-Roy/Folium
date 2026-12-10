@@ -190,7 +190,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ dbPath, onClose })
                     ["Toggle Left Sidebar", "Ctrl + B"],
                     ["Save Note Immediately", "Ctrl + S"],
                     ["Indent / Outdent List Items", "Tab / Shift + Tab"],
-                    ["Smart ChatGPT / Gemini Paste", "Ctrl + V"],
+                    ["Smart Markdown & Math Paste", "Ctrl + V"],
                   ].map(([label, keys]) => (
                     <div key={label} style={shortcutRowStyle}>
                       <span style={{ color: "#E0E0E0", fontSize: 12.5 }}>{label}</span>

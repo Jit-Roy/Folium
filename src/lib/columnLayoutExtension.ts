@@ -105,7 +105,7 @@ export const ColumnCell = Node.create({
       textChoiceBtn.className = "folium-col-choice-btn";
       textChoiceBtn.title = "Text Column";
       textChoiceBtn.innerHTML =
-        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 6H3"/><path d="M21 12H8"/><path d="M21 18H8"/><path d="M3 12h.01"/></svg><span>Text</span>';
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg><span>Text</span>';
 
       const imgChoiceBtn = document.createElement("button");
       imgChoiceBtn.type = "button";

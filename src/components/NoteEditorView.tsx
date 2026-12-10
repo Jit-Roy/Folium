@@ -35,7 +35,6 @@ import {
   Lock,
   Minus,
   Package,
-  PanelRight,
   Pin,
   Plus,
   Quote,
@@ -318,14 +317,13 @@ interface Props {
   pinnedIds: number[];
   lockedIds: number[];
   topicsById: Map<number, TopicNode>;
-  knowledgeVisible: boolean;
-  onToggleKnowledge: () => void;
   onSelectTopic: (id: number) => void;
   onCloseTab: (id: number) => void;
   onTogglePin: (id: number) => void;
   onToggleLock: (id: number) => void;
   onOutlineChange: (items: OutlineEntry[]) => void;
   jumpToPosRef: React.MutableRefObject<((pos: number) => void) | null>;
+  exportActionsRef?: React.MutableRefObject<{ exportMarkdown: () => void; exportFolium: () => void } | null>;
   onOverlayOpenChange?: (open: boolean) => void;
   initialAppState: Record<string, string>;
   onPersistState: (patch: Record<string, string>) => void;
@@ -338,14 +336,13 @@ export const NoteEditorView: React.FC<Props> = ({
   pinnedIds,
   lockedIds,
   topicsById,
-  knowledgeVisible,
-  onToggleKnowledge,
   onSelectTopic,
   onCloseTab,
   onTogglePin,
   onToggleLock,
   onOutlineChange,
   jumpToPosRef,
+  exportActionsRef,
   onOverlayOpenChange,
   initialAppState,
   onPersistState,
@@ -363,12 +360,10 @@ export const NoteEditorView: React.FC<Props> = ({
   const [findText, setFindText] = useState("");
   const [replaceText, setReplaceText] = useState("");
   const [showColumnMenu, setShowColumnMenu] = useState(false);
-  const [showExportMenu, setShowExportMenu] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuEntry[] } | null>(
     null,
   );
   const columnMenuRef = useRef<HTMLDivElement | null>(null);
-  const exportMenuRef = useRef<HTMLDivElement | null>(null);
 
   const saveTimerRef = useRef<number | null>(null);
   const suppressSaveRef = useRef<boolean>(false);
@@ -393,8 +388,8 @@ export const NoteEditorView: React.FC<Props> = ({
   const isLocked = activeTopicId ? lockedIds.includes(activeTopicId) : false;
 
   useEffect(() => {
-    onOverlayOpenChange?.(showColumnMenu || showExportMenu);
-  }, [showColumnMenu, showExportMenu, onOverlayOpenChange]);
+    onOverlayOpenChange?.(showColumnMenu);
+  }, [showColumnMenu, onOverlayOpenChange]);
 
   const extractOutline = useCallback(
     (doc: any) => {
@@ -478,7 +473,7 @@ export const NoteEditorView: React.FC<Props> = ({
       FoliumImage,
       ImageRow,
       Placeholder.configure({
-        placeholder: "Start writing, or paste Markdown / ChatGPT / Gemini notes directly...",
+        placeholder: "Start Writing",
       }),
       TaskList,
       TaskItem.configure({ nested: true }),
@@ -845,24 +840,6 @@ export const NoteEditorView: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    if (!showExportMenu) return;
-    const onDown = (e: MouseEvent) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
-        setShowExportMenu(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setShowExportMenu(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [showExportMenu]);
-
-  useEffect(() => {
     if (!showColumnMenu) return;
     const onDown = (e: MouseEvent) => {
       if (columnMenuRef.current && !columnMenuRef.current.contains(e.target as Node)) {
@@ -939,6 +916,25 @@ export const NoteEditorView: React.FC<Props> = ({
     await api.exportFoliumPackage(targetTopicId, dest);
     setSaveStatus("Exported .folium");
   };
+
+  if (exportActionsRef) {
+    exportActionsRef.current = activeTopicId
+      ? {
+          exportMarkdown: () => {
+            handleExportMarkdown(activeTopicId);
+          },
+          exportFolium: () => {
+            handleExportFolium(activeTopicId);
+          },
+        }
+      : null;
+  }
+
+  useEffect(() => {
+    return () => {
+      if (exportActionsRef) exportActionsRef.current = null;
+    };
+  }, [exportActionsRef]);
 
   const handleExportHtml = async (targetTopicId: number) => {
     const topic = topicsById.get(targetTopicId);
@@ -1680,7 +1676,7 @@ ${body}
             >
               {pinned && <Pin size={11} style={{ color: "#b48ead", flexShrink: 0 }} />}
               {locked && <Lock size={11} style={{ color: "#ebcb8b", flexShrink: 0 }} />}
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                 {t.name}
               </span>
               {!pinned && (
@@ -1730,8 +1726,7 @@ ${body}
             Select or create a topic in Explorer
           </div>
           <div style={{ fontSize: 12.5, color: "#777777", maxWidth: 420 }}>
-            Paste ChatGPT or Gemini study notes directly — LaTeX equations, code blocks,
-            headings, tables, and task checklists render cleanly offline.
+            LaTeX equations, code blocks, headings, tables, and task checklists render cleanly offline.
           </div>
         </div>
       ) : (
@@ -1965,96 +1960,6 @@ ${body}
             </ToolBtn>
             <ToolBtn title="Insert Image" active={false} onClick={handleInsertImage}>
               <ImageIcon size={14} />
-            </ToolBtn>
-
-            <div style={{ flex: 1 }} />
-
-            <div ref={exportMenuRef} style={{ position: "relative" }}>
-              <ToolBtn
-                title="Export Note (.md / .folium)"
-                active={showExportMenu}
-                onClick={() => setShowExportMenu((v) => !v)}
-              >
-                <FileOutput size={14} />
-              </ToolBtn>
-
-              {showExportMenu && (
-                <div
-                  style={{
-                    position: "absolute",
-                    top: "calc(100% + 6px)",
-                    right: 0,
-                    width: 240,
-                    backgroundColor: "#1b1b1b",
-                    border: "1px solid #303030",
-                    borderRadius: 8,
-                    padding: 5,
-                    boxShadow: "0 14px 34px rgba(0, 0, 0, 0.72)",
-                    zIndex: 120,
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 2,
-                  }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowExportMenu(false);
-                      handleExportMarkdown(activeTopic.id);
-                    }}
-                    style={exportMenuItemStyle}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.backgroundColor = "#2d2036";
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.backgroundColor = "transparent";
-                    }}
-                  >
-                    <FileOutput size={14} color="#b48ead" style={{ flexShrink: 0 }} />
-                    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
-                      <span style={{ fontSize: 12.5, fontWeight: 600, color: "#ffffff" }}>
-                        Markdown (.md)
-                      </span>
-                      <span style={{ fontSize: 10.5, color: "#888888" }}>
-                        Direct AppData image paths
-                      </span>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowExportMenu(false);
-                      handleExportFolium(activeTopic.id);
-                    }}
-                    style={exportMenuItemStyle}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.backgroundColor = "#2d2036";
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.backgroundColor = "transparent";
-                    }}
-                  >
-                    <Package size={14} color="#b48ead" style={{ flexShrink: 0 }} />
-                    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
-                      <span style={{ fontSize: 12.5, fontWeight: 600, color: "#ffffff" }}>
-                        Folium Package (.folium)
-                      </span>
-                      <span style={{ fontSize: 10.5, color: "#888888" }}>
-                        Self-contained note + images
-                      </span>
-                    </div>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <ToolBtn
-              title="Toggle Right Panel"
-              active={knowledgeVisible}
-              onClick={onToggleKnowledge}
-            >
-              <PanelRight size={14} />
             </ToolBtn>
           </div>
 

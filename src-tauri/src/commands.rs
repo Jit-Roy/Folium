@@ -1077,7 +1077,7 @@ pub fn confirm_app_close(app: AppHandle, state: State<'_, DbState>) -> Result<()
 // ── Native Child WebView2 Reference Browser ─────────────────────────────────
 
 #[tauri::command]
-pub fn ref_browser_navigate(
+pub async fn ref_browser_navigate(
     app: AppHandle,
     url: String,
     x: f64,
@@ -1086,9 +1086,13 @@ pub fn ref_browser_navigate(
     height: f64,
 ) -> Result<(), String> {
     let parsed: tauri::Url = url.parse().map_err(|e| format!("Invalid URL: {}", e))?;
+    let w = width.max(100.0);
+    let h = height.max(100.0);
     if let Some(wv) = app.get_webview("ref_viewer") {
-        let _ = wv.set_position(LogicalPosition::new(x, y));
-        let _ = wv.set_size(LogicalSize::new(width.max(100.0), height.max(100.0)));
+        let _ = wv.set_bounds(tauri::Rect {
+            position: LogicalPosition::new(x, y).into(),
+            size: LogicalSize::new(w, h).into(),
+        });
         let _ = wv.show();
         wv.navigate(parsed).map_err(|e| e.to_string())?;
         return Ok(());
@@ -1097,20 +1101,19 @@ pub fn ref_browser_navigate(
     let main_win = app
         .get_window("main")
         .ok_or_else(|| "Main window not found".to_string())?;
-    let builder = tauri::webview::WebviewBuilder::new("ref_viewer", WebviewUrl::External(parsed))
-        .auto_resize();
+    let builder = tauri::webview::WebviewBuilder::new("ref_viewer", WebviewUrl::External(parsed));
     main_win
         .add_child(
             builder,
             LogicalPosition::new(x, y),
-            LogicalSize::new(width.max(100.0), height.max(100.0)),
+            LogicalSize::new(w, h),
         )
         .map_err(|e| e.to_string())?;
     Ok(())
 }
 
 #[tauri::command]
-pub fn ref_browser_bounds(
+pub async fn ref_browser_bounds(
     app: AppHandle,
     x: f64,
     y: f64,
@@ -1120,8 +1123,10 @@ pub fn ref_browser_bounds(
 ) -> Result<(), String> {
     if let Some(wv) = app.get_webview("ref_viewer") {
         if visible && width > 50.0 && height > 50.0 {
-            let _ = wv.set_position(LogicalPosition::new(x, y));
-            let _ = wv.set_size(LogicalSize::new(width, height));
+            let _ = wv.set_bounds(tauri::Rect {
+                position: LogicalPosition::new(x, y).into(),
+                size: LogicalSize::new(width, height).into(),
+            });
             let _ = wv.show();
         } else {
             let _ = wv.hide();
@@ -1131,7 +1136,7 @@ pub fn ref_browser_bounds(
 }
 
 #[tauri::command]
-pub fn ref_browser_back(app: AppHandle) -> Result<(), String> {
+pub async fn ref_browser_back(app: AppHandle) -> Result<(), String> {
     if let Some(wv) = app.get_webview("ref_viewer") {
         let _ = wv.eval("window.history.back()");
     }

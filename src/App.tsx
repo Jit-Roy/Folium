@@ -43,9 +43,11 @@ export const App: React.FC = () => {
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [editorOverlayOpen, setEditorOverlayOpen] = useState(false);
+  const [titleExportOpen, setTitleExportOpen] = useState(false);
   const [dbPath, setDbPath] = useState("");
 
   const jumpToPosRef = useRef<((pos: number) => void) | null>(null);
+  const exportActionsRef = useRef<{ exportMarkdown: () => void; exportFolium: () => void } | null>(null);
   const flushHandlersRef = useRef<Set<() => Promise<void>>>(new Set());
   const pendingPatchRef = useRef<Record<string, string>>({});
   const patchTimerRef = useRef<number | null>(null);
@@ -305,8 +307,7 @@ export const App: React.FC = () => {
     [knowledgeWidth, persistState],
   );
 
-  const anyOverlayOpen = showGlobalSearch || showSettings || editorOverlayOpen;
-  const effectiveKnowledgeVisible = knowledgeVisible && !anyOverlayOpen;
+  const anyOverlayOpen = showGlobalSearch || showSettings || editorOverlayOpen || titleExportOpen;
 
   if (!hydrated) {
     return (
@@ -319,7 +320,31 @@ export const App: React.FC = () => {
           backgroundColor: "#121212",
         }}
       >
-        <TitleBar />
+        <TitleBar
+        showControls
+        sidePanelVisible={sidePanelVisible && !knowledgeMax}
+        onToggleSidePanel={() => {
+          if (knowledgeMax) {
+            setKnowledgeMax(false);
+            setSidePanelVisible(true);
+          } else {
+            setSidePanelVisible((v) => !v);
+          }
+        }}
+        knowledgeVisible={knowledgeVisible}
+        onToggleKnowledge={() => {
+          if (knowledgeMax) {
+            setKnowledgeMax(false);
+            setKnowledgeVisible(false);
+          } else {
+            setKnowledgeVisible((v) => !v);
+          }
+        }}
+        canExport={Boolean(activeTopicId) && !knowledgeMax}
+        onExportMarkdown={() => exportActionsRef.current?.exportMarkdown()}
+        onExportFolium={() => exportActionsRef.current?.exportFolium()}
+        onExportMenuOpenChange={setTitleExportOpen}
+      />
         <div style={{ flex: 1 }} />
       </div>
     );
@@ -338,7 +363,31 @@ export const App: React.FC = () => {
         color: "#ffffff",
       }}
     >
-      <TitleBar />
+      <TitleBar
+        showControls
+        sidePanelVisible={sidePanelVisible && !knowledgeMax}
+        onToggleSidePanel={() => {
+          if (knowledgeMax) {
+            setKnowledgeMax(false);
+            setSidePanelVisible(true);
+          } else {
+            setSidePanelVisible((v) => !v);
+          }
+        }}
+        knowledgeVisible={knowledgeVisible}
+        onToggleKnowledge={() => {
+          if (knowledgeMax) {
+            setKnowledgeMax(false);
+            setKnowledgeVisible(false);
+          } else {
+            setKnowledgeVisible((v) => !v);
+          }
+        }}
+        canExport={Boolean(activeTopicId) && !knowledgeMax}
+        onExportMarkdown={() => exportActionsRef.current?.exportMarkdown()}
+        onExportFolium={() => exportActionsRef.current?.exportFolium()}
+        onExportMenuOpenChange={setTitleExportOpen}
+      />
       <div style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}>
       {sidePanelVisible && !knowledgeMax ? (
         <>
@@ -417,29 +466,36 @@ export const App: React.FC = () => {
         )
       )}
 
-      {!knowledgeMax && (
+      <div
+        style={{
+          display: knowledgeMax ? "none" : "flex",
+          flex: 1,
+          minWidth: 0,
+          height: "100%",
+          overflow: "hidden",
+        }}
+      >
         <NoteEditorView
           openTabIds={openTabIds}
           activeTopicId={activeTopicId}
           pinnedIds={pinnedIds}
           lockedIds={lockedIds}
           topicsById={topicsById}
-          knowledgeVisible={knowledgeVisible}
-          onToggleKnowledge={() => setKnowledgeVisible((v) => !v)}
           onSelectTopic={handleSelectTopic}
           onCloseTab={handleCloseTab}
           onTogglePin={handleTogglePin}
           onToggleLock={handleToggleLock}
           onOutlineChange={setOutlineItems}
           jumpToPosRef={jumpToPosRef}
+          exportActionsRef={exportActionsRef}
           onOverlayOpenChange={setEditorOverlayOpen}
           initialAppState={initialAppState}
           onPersistState={persistState}
           registerFlush={registerFlush}
         />
-      )}
+      </div>
 
-      {effectiveKnowledgeVisible && (
+      {knowledgeVisible && (
         <>
           {!knowledgeMax && (
             <SidebarResizer
@@ -457,15 +513,12 @@ export const App: React.FC = () => {
             }}
           >
             <KnowledgePanel
-              visible={effectiveKnowledgeVisible}
+              visible={knowledgeVisible}
+              suspendWebview={anyOverlayOpen}
               maximized={knowledgeMax}
               activeTab={knowledgeTab}
               onChangeTab={setKnowledgeTab}
               onToggleMaximize={() => setKnowledgeMax((m) => !m)}
-              onClose={() => {
-                setKnowledgeVisible(false);
-                setKnowledgeMax(false);
-              }}
               outlineItems={outlineItems}
               onJumpToPos={(pos) => jumpToPosRef.current?.(pos)}
               initialRefUrl={initialAppState["ref_browser_url"] || ""}
