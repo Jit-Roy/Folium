@@ -44,6 +44,7 @@ export const App: React.FC = () => {
   const [showSettings, setShowSettings] = useState(false);
   const [editorOverlayOpen, setEditorOverlayOpen] = useState(false);
   const [titleExportOpen, setTitleExportOpen] = useState(false);
+  const [draggingPanel, setDraggingPanel] = useState(false);
   const [dbPath, setDbPath] = useState("");
 
   const jumpToPosRef = useRef<((pos: number) => void) | null>(null);
@@ -246,6 +247,7 @@ export const App: React.FC = () => {
       e.preventDefault();
       const startX = e.clientX;
       const startW = sideWidth;
+      setDraggingPanel(true);
       document.body.style.userSelect = "none";
       document.body.style.cursor = "col-resize";
 
@@ -254,6 +256,7 @@ export const App: React.FC = () => {
         setSideWidth(next);
       };
       const cleanup = (finalX?: number) => {
+        setDraggingPanel(false);
         document.body.style.userSelect = "";
         document.body.style.cursor = "";
         window.removeEventListener("mousemove", onMove);
@@ -279,6 +282,7 @@ export const App: React.FC = () => {
       e.preventDefault();
       const startX = e.clientX;
       const startW = knowledgeWidth;
+      setDraggingPanel(true);
       document.body.style.userSelect = "none";
       document.body.style.cursor = "col-resize";
 
@@ -287,6 +291,7 @@ export const App: React.FC = () => {
         setKnowledgeWidth(next);
       };
       const cleanup = (finalX?: number) => {
+        setDraggingPanel(false);
         document.body.style.userSelect = "";
         document.body.style.cursor = "";
         window.removeEventListener("mousemove", onMove);
@@ -307,7 +312,8 @@ export const App: React.FC = () => {
     [knowledgeWidth, persistState],
   );
 
-  const anyOverlayOpen = showGlobalSearch || showSettings || editorOverlayOpen || titleExportOpen;
+  const anyOverlayOpen =
+    showGlobalSearch || showSettings || editorOverlayOpen || titleExportOpen || draggingPanel;
 
   if (!hydrated) {
     return (
@@ -495,38 +501,36 @@ export const App: React.FC = () => {
         />
       </div>
 
-      {knowledgeVisible && (
-        <>
-          {!knowledgeMax && (
-            <SidebarResizer
-              onDragStart={startDragKnowledge}
-              title="Drag to resize Reference Panel"
-            />
-          )}
-          <div
-            style={{
-              width: knowledgeMax ? "100%" : knowledgeWidth,
-              minWidth: knowledgeMax ? 0 : 400,
-              flex: knowledgeMax ? 1 : undefined,
-              flexShrink: 0,
-              display: "flex",
-            }}
-          >
-            <KnowledgePanel
-              visible={knowledgeVisible}
-              suspendWebview={anyOverlayOpen}
-              maximized={knowledgeMax}
-              activeTab={knowledgeTab}
-              onChangeTab={setKnowledgeTab}
-              onToggleMaximize={() => setKnowledgeMax((m) => !m)}
-              outlineItems={outlineItems}
-              onJumpToPos={(pos) => jumpToPosRef.current?.(pos)}
-              initialRefUrl={initialAppState["ref_browser_url"] || ""}
-              onPersistState={persistState}
-            />
-          </div>
-        </>
+      {knowledgeVisible && !knowledgeMax && (
+        <SidebarResizer
+          onDragStart={startDragKnowledge}
+          title="Drag to resize Reference Panel"
+        />
       )}
+      <div
+        style={{
+          width: knowledgeMax ? "100%" : knowledgeWidth,
+          minWidth: knowledgeMax ? 0 : 400,
+          flex: knowledgeMax ? 1 : undefined,
+          flexShrink: 0,
+          display: knowledgeVisible ? "flex" : "none",
+        }}
+      >
+        <KnowledgePanel
+          visible={knowledgeVisible}
+          suspendWebview={anyOverlayOpen}
+          maximized={knowledgeMax}
+          activeTab={knowledgeTab}
+          onChangeTab={setKnowledgeTab}
+          onToggleMaximize={() => setKnowledgeMax((m) => !m)}
+          outlineItems={outlineItems}
+          onJumpToPos={(pos) => jumpToPosRef.current?.(pos)}
+          initialRefUrl={initialAppState["ref_browser_url"] || ""}
+          initialRefTabsJson={initialAppState["ref_browser_tabs"] || ""}
+          initialRefActiveTabId={initialAppState["ref_browser_active_tab_id"] || ""}
+          onPersistState={persistState}
+        />
+      </div>
 
       <SearchOverlay
         visible={showGlobalSearch}

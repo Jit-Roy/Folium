@@ -4,7 +4,9 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, State, WebviewUrl};
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl};
+use tauri_plugin_shell::ShellExt;
 
 #[derive(Serialize)]
 pub struct TopicNodeDto {
@@ -1074,11 +1076,34 @@ pub fn confirm_app_close(app: AppHandle, state: State<'_, DbState>) -> Result<()
     Ok(())
 }
 
-// ── Native Child WebView2 Reference Browser ─────────────────────────────────
+// ── Native Multi-Tab Child WebView2 Reference Browser ───────────────────────
+
+fn ref_webview_label(tab_id: &str) -> String {
+    let clean: String = tab_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    if clean.is_empty() {
+        "ref_tab_default".to_string()
+    } else {
+        format!("ref_tab_{}", clean)
+    }
+}
+
+fn hide_other_ref_webviews(app: &AppHandle, active_label: Option<&str>) {
+    for (lbl, wv) in app.webviews() {
+        if (lbl.starts_with("ref_tab_") || lbl == "ref_viewer")
+            && active_label.map(|a| a != lbl).unwrap_or(true)
+        {
+            let _ = wv.hide();
+        }
+    }
+}
 
 #[tauri::command]
 pub async fn ref_browser_navigate(
     app: AppHandle,
+    tab_id: String,
     url: String,
     x: f64,
     y: f64,
@@ -1086,9 +1111,12 @@ pub async fn ref_browser_navigate(
     height: f64,
 ) -> Result<(), String> {
     let parsed: tauri::Url = url.parse().map_err(|e| format!("Invalid URL: {}", e))?;
+    let label = ref_webview_label(&tab_id);
+    hide_other_ref_webviews(&app, Some(&label));
+
     let w = width.max(100.0);
     let h = height.max(100.0);
-    if let Some(wv) = app.get_webview("ref_viewer") {
+    if let Some(wv) = app.get_webview(&label) {
         let _ = wv.set_bounds(tauri::Rect {
             position: LogicalPosition::new(x, y).into(),
             size: LogicalSize::new(w, h).into(),
@@ -1101,7 +1129,63 @@ pub async fn ref_browser_navigate(
     let main_win = app
         .get_window("main")
         .ok_or_else(|| "Main window not found".to_string())?;
-    let builder = tauri::webview::WebviewBuilder::new("ref_viewer", WebviewUrl::External(parsed));
+
+    let app_load = app.clone();
+    let tid_load = tab_id.clone();
+    let app_title = app.clone();
+    let tid_title = tab_id.clone();
+    let app_newwin = app.clone();
+
+    let builder = tauri::webview::WebviewBuilder::new(&label, WebviewUrl::External(parsed))
+        .on_page_load(move |_wv, payload| {
+            #[derive(Serialize, Clone)]
+            struct UrlPayload {
+                #[serde(rename = "tabId")]
+                tab_id: String,
+                url: String,
+                loading: bool,
+            }
+            let _ = app_load.emit_to(
+                "main",
+                "ref-browser://url-changed",
+                UrlPayload {
+                    tab_id: tid_load.clone(),
+                    url: payload.url().to_string(),
+                    loading: matches!(payload.event(), PageLoadEvent::Started),
+                },
+            );
+        })
+        .on_document_title_changed(move |_wv, title| {
+            #[derive(Serialize, Clone)]
+            struct TitlePayload {
+                #[serde(rename = "tabId")]
+                tab_id: String,
+                title: String,
+            }
+            let _ = app_title.emit_to(
+                "main",
+                "ref-browser://title-changed",
+                TitlePayload {
+                    tab_id: tid_title.clone(),
+                    title,
+                },
+            );
+        })
+        .on_new_window(move |req_url, _features| {
+            #[derive(Serialize, Clone)]
+            struct OpenTabPayload {
+                url: String,
+            }
+            let _ = app_newwin.emit_to(
+                "main",
+                "ref-browser://open-tab",
+                OpenTabPayload {
+                    url: req_url.to_string(),
+                },
+            );
+            NewWindowResponse::Deny
+        });
+
     main_win
         .add_child(
             builder,
@@ -1115,30 +1199,75 @@ pub async fn ref_browser_navigate(
 #[tauri::command]
 pub async fn ref_browser_bounds(
     app: AppHandle,
+    active_tab_id: Option<String>,
     x: f64,
     y: f64,
     width: f64,
     height: f64,
     visible: bool,
 ) -> Result<(), String> {
-    if let Some(wv) = app.get_webview("ref_viewer") {
-        if visible && width > 50.0 && height > 50.0 {
+    let active_label = if visible && width > 50.0 && height > 50.0 {
+        active_tab_id.as_deref().map(ref_webview_label)
+    } else {
+        None
+    };
+
+    hide_other_ref_webviews(&app, active_label.as_deref());
+
+    if let Some(lbl) = active_label {
+        if let Some(wv) = app.get_webview(&lbl) {
             let _ = wv.set_bounds(tauri::Rect {
                 position: LogicalPosition::new(x, y).into(),
                 size: LogicalSize::new(width, height).into(),
             });
             let _ = wv.show();
-        } else {
-            let _ = wv.hide();
         }
     }
     Ok(())
 }
 
 #[tauri::command]
-pub async fn ref_browser_back(app: AppHandle) -> Result<(), String> {
-    if let Some(wv) = app.get_webview("ref_viewer") {
+pub async fn ref_browser_close_tab(app: AppHandle, tab_id: String) -> Result<(), String> {
+    let label = ref_webview_label(&tab_id);
+    if let Some(wv) = app.get_webview(&label) {
+        let _ = wv.close();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ref_browser_back(app: AppHandle, tab_id: String) -> Result<(), String> {
+    let label = ref_webview_label(&tab_id);
+    if let Some(wv) = app.get_webview(&label) {
         let _ = wv.eval("window.history.back()");
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn ref_browser_forward(app: AppHandle, tab_id: String) -> Result<(), String> {
+    let label = ref_webview_label(&tab_id);
+    if let Some(wv) = app.get_webview(&label) {
+        let _ = wv.eval("window.history.forward()");
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ref_browser_reload(app: AppHandle, tab_id: String) -> Result<(), String> {
+    let label = ref_webview_label(&tab_id);
+    if let Some(wv) = app.get_webview(&label) {
+        let _ = wv.eval("window.location.reload()");
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ref_browser_open_external(app: AppHandle, url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("Empty URL".into());
+    }
+    #[allow(deprecated)]
+    app.shell().open(trimmed, None).map_err(|e| e.to_string())
 }

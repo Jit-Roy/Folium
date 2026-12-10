@@ -109,11 +109,27 @@ export const api = {
   getVaultPath: () => invoke<string>("get_vault_path"),
   confirmAppClose: () => invoke<void>("confirm_app_close"),
 
-  refBrowserNavigate: (url: string, x: number, y: number, width: number, height: number) =>
-    invoke<void>("ref_browser_navigate", { url, x, y, width, height }),
-  refBrowserBounds: (x: number, y: number, width: number, height: number, visible: boolean) =>
-    invoke<void>("ref_browser_bounds", { x, y, width, height, visible }),
-  refBrowserBack: () => invoke<void>("ref_browser_back"),
+  refBrowserNavigate: (
+    tabId: string,
+    url: string,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+  ) => invoke<void>("ref_browser_navigate", { tabId, url, x, y, width, height }),
+  refBrowserBounds: (
+    activeTabId: string | null,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    visible: boolean,
+  ) => invoke<void>("ref_browser_bounds", { activeTabId, x, y, width, height, visible }),
+  refBrowserCloseTab: (tabId: string) => invoke<void>("ref_browser_close_tab", { tabId }),
+  refBrowserBack: (tabId: string) => invoke<void>("ref_browser_back", { tabId }),
+  refBrowserForward: (tabId: string) => invoke<void>("ref_browser_forward", { tabId }),
+  refBrowserReload: (tabId: string) => invoke<void>("ref_browser_reload", { tabId }),
+  refBrowserOpenExternal: (url: string) => invoke<void>("ref_browser_open_external", { url }),
 
   pickImageFile: () =>
     open({
