@@ -1,7 +1,7 @@
 [package]
 name = "folium"
-version = "2.0.0"
-description = "Fast study notebook, task tracker, and diary built with Tauri v2 & WebView2"
+version = "1.0.0"
+description = "Offline-first study notebook and active-recall workspace built with Tauri v2 & WebView2"
 authors = ["Jit-Roy"]
 edition = "2021"
 

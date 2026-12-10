@@ -7,6 +7,7 @@
 <img src="src/assets/folium_wordmark.svg" alt="Folium" width="210" />
 
 [![Platform](https://custom-icon-badges.demolab.com/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Jit-Roy/Folium)
+[![Release](https://img.shields.io/badge/Release-v1-B48EAD?style=for-the-badge&logo=github&logoColor=white)](https://github.com/Jit-Roy/Folium/releases/tag/v1)
 [![Rust](https://img.shields.io/badge/Rust-2021-DEA584?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Desktop-Tauri%20v2-24C8DB?style=for-the-badge&logo=tauri&logoColor=white)](https://tauri.app/)
 [![React](https://img.shields.io/badge/UI-React%2018-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
@@ -24,10 +25,10 @@
 
 ## Prebuilt Release (Windows x64)
 
-Download or run the standalone Windows executable directly:
+Download the prebuilt standalone executable directly and run `Folium.exe`:
 
+- **Direct Exe Download:** [Folium.exe (v1)](https://github.com/Jit-Roy/Folium/releases/download/v1/Folium.exe)
 - **All Releases:** [GitHub Releases](https://github.com/Jit-Roy/Folium/releases)
-- **Repository:** [Jit-Roy/Folium](https://github.com/Jit-Roy/Folium)
 
 ## Running from Source
 
