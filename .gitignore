@@ -1,18 +1,3 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-
-# Environments
-.env/
-.venv/
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
-
 # Database
 *.db
 *.sqlite3
@@ -27,13 +12,8 @@ venv.bak/
 .DS_Store
 Thumbs.db
 
-# Logs & Testing
+# Logs
 *.log
-crash.log
-test_crash.py
-
-# Generated math cache
-assets/math_cache/
 
 # Node / Vite / Tauri WebView2 build artifacts
 node_modules/
