@@ -1,0 +1,478 @@
+import { marked } from "marked";
+import type { JSONContent } from "@tiptap/react";
+
+const MD_DETECT_RE =
+  /(\\\[[\s\S]+?\\\]|\\\([\s\S]*?\\\)|\$\$[\s\S]+?\$\$|(?<!\d)\$(?!\s)[^$\n]+?(?<!\s)\$|^\s{0,3}#{1,6}\s+\S|```|^\s*[-*+]\s+\S|^\s*\d+\.\s+\S|^\s*>\s+\S|^\s*[-*_]{3,}\s*$|\*\*[^*\n]+\*\*|^\|.+\|\s*$|!\[[^\]]*\]\([^)]+\)|<img\b[^>]*\bsrc=)/m;
+
+export function looksLikeMarkdownOrMath(text: string): boolean {
+  if (!text || text.trim().length < 2) return false;
+  return MD_DETECT_RE.test(text);
+}
+
+function escapeAttr(val: string): string {
+  return val
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function escapeHtml(val: string): string {
+  return val
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function normalizeLatex(rawTex: string, unescapeMarkdown: boolean): string {
+  let tex = rawTex.trim();
+  // Fix double-backslash before LaTeX escaped symbols (\\% -> \%, \\& -> \&, \\# -> \#)
+  tex = tex.replace(/\\\\([%#$&])/g, "\\$1");
+  // Always fix markdown-escaped subscripts/superscripts like \_{i=1} or \^{N}
+  tex = tex.replace(/\\(_\{)/g, "$1").replace(/\\(\^\{)/g, "$1");
+  if (unescapeMarkdown) {
+    // Unescape markdown punctuation that LLMs/converters escape inside \\[...\\] and \\(...\\)
+    tex = tex.replace(/\\([_*~])/g, "$1");
+  }
+  return tex;
+}
+
+export interface ResolvedLocalImage {
+  src: string;
+  localPath: string;
+}
+
+function isLocalFileRef(src: string): string | null {
+  if (/^file:\/\//i.test(src)) {
+    const decoded = decodeURI(src.replace(/^file:\/+/i, ""));
+    return decoded.replace(/\//g, "\\");
+  }
+  if (/^[a-zA-Z]:[\\/]/.test(src)) {
+    return decodeURI(src).replace(/\//g, "\\");
+  }
+  return null;
+}
+
+export function markdownAndLatexToHtml(
+  raw: string,
+  resolveLocalImage?: (fsPath: string) => ResolvedLocalImage | null,
+): string {
+  let text = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+
+  const fencedTokens: { token: string; lang: string; code: string }[] = [];
+  const inlineCodeTokens: { token: string; code: string }[] = [];
+  const mathTokens: { token: string; display: boolean; tex: string }[] = [];
+
+  // 1. Protect fenced code blocks and inline code
+  text = text.replace(/```([^\n`]*)\n([\s\S]*?)```/g, (_m, lang, code) => {
+    const token = `FOLIUMFENCE${fencedTokens.length}TOKEN`;
+    fencedTokens.push({ token, lang: (lang || "").trim(), code });
+    return `\n\n${token}\n\n`;
+  });
+
+  text = text.replace(/`([^`\n]+)`/g, (_m, code) => {
+    const token = `FOLIUMICODE${inlineCodeTokens.length}TOKEN`;
+    inlineCodeTokens.push({ token, code });
+    return token;
+  });
+
+  // 2a. Extract double-escaped Markdown LaTeX blocks \\[...\\] and inline \\(...\\) first
+  text = text.replace(/\\\\\[([\s\S]*?)\\\\\]/g, (_m, g1) => {
+    const tex = normalizeLatex(g1 ?? "", true);
+    const token = `FOLIUMMATH${mathTokens.length}TOKEN`;
+    mathTokens.push({ token, display: true, tex });
+    return `\n\n${token}\n\n`;
+  });
+
+  text = text.replace(/\\\\\(([\s\S]*?)\\\\\)/g, (_m, g1) => {
+    const tex = normalizeLatex(g1 ?? "", true);
+    const token = `FOLIUMMATH${mathTokens.length}TOKEN`;
+    mathTokens.push({ token, display: false, tex });
+    return token;
+  });
+
+  // 2b. Extract standard ChatGPT \[...\] / $$...$$ and \(...\) / $...$
+  text = text.replace(/\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$/g, (_m, g1, g2) => {
+    const tex = normalizeLatex(g1 ?? g2 ?? "", false);
+    const token = `FOLIUMMATH${mathTokens.length}TOKEN`;
+    mathTokens.push({ token, display: true, tex });
+    return `\n\n${token}\n\n`;
+  });
+
+  text = text.replace(
+    /\\\(([\s\S]*?)\\\)|(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)(?<!\\)\$/g,
+    (_m, g1, g2) => {
+      const tex = normalizeLatex(g1 ?? g2 ?? "", false);
+      const token = `FOLIUMMATH${mathTokens.length}TOKEN`;
+      mathTokens.push({ token, display: false, tex });
+      return token;
+    },
+  );
+
+  // Ensure blank line before list items if ChatGPT omitted one (e.g. after "Where:")
+  text = text.replace(/([^\n])\n(\s*(?:[-*+]|\d+\.)\s+)/g, "$1\n\n$2");
+
+  // Task items marker normalization before marked
+  text = text.replace(/^(\s*[-*+]\s+)\[ \]\s+/gm, "$1FOLIUMTASKUNCHECKED ");
+  text = text.replace(/^(\s*[-*+]\s+)\[[xX]\]\s+/gm, "$1FOLIUMTASKCHECKED ");
+
+  let html = marked.parse(text, { gfm: true, breaks: true, async: false }) as string;
+
+  // Convert task lists to TipTap taskList / taskItem markup
+  html = html.replace(
+    /<ul>([\s\S]*?)<\/ul>/g,
+    (full, inner) => {
+      if (inner.includes("FOLIUMTASKUNCHECKED") || inner.includes("FOLIUMTASKCHECKED")) {
+        const converted = inner
+          .replace(/<li>FOLIUMTASKUNCHECKED /g, '<li data-type="taskItem" data-checked="false"><p>')
+          .replace(/<li>FOLIUMTASKCHECKED /g, '<li data-type="taskItem" data-checked="true"><p>')
+          .replace(/<\/li>/g, "</p></li>");
+        return `<ul data-type="taskList">${converted}</ul>`;
+      }
+      return full;
+    },
+  );
+
+  // Restore inline code
+  for (const { token, code } of inlineCodeTokens) {
+    html = html.replaceAll(token, `<code>${escapeHtml(code)}</code>`);
+  }
+
+  // Restore fenced code blocks
+  for (const { token, lang, code } of fencedTokens) {
+    const cls = lang ? ` class="language-${escapeAttr(lang)}"` : "";
+    const pre = `<pre><code${cls}>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`;
+    html = html.replace(new RegExp(`<p>\\s*${token}\\s*</p>`, "g"), pre);
+    html = html.replaceAll(token, pre);
+  }
+
+  // Restore KaTeX inline and block math nodes
+  for (const { token, display, tex } of mathTokens) {
+    if (display) {
+      const tag = `<div data-math-block="true" data-tex="${escapeAttr(tex)}"></div>`;
+      html = html.replace(new RegExp(`<p>\\s*${token}\\s*</p>`, "g"), tag);
+      html = html.replaceAll(token, tag);
+    } else {
+      const tag = `<span data-math-inline="true" data-tex="${escapeAttr(tex)}"></span>`;
+      html = html.replaceAll(token, tag);
+    }
+  }
+
+  // Convert local file / AppData image paths into asset:// URLs with data-local-path
+  if (resolveLocalImage) {
+    html = html.replace(
+      /<img\b([^>]*?)\ssrc=["']([^"']+)["']([^>]*)>/gi,
+      (full, before, src, after) => {
+        const fsPath = isLocalFileRef(src);
+        if (!fsPath) return full;
+        const resolved = resolveLocalImage(fsPath);
+        if (!resolved) return full;
+        return `<img${before} src="${escapeAttr(resolved.src)}" data-local-path="${escapeAttr(resolved.localPath)}"${after}>`;
+      },
+    );
+  }
+
+  return html;
+}
+
+function cleanTexForExport(raw: unknown): string {
+  return String(raw ?? "")
+    .trim()
+    .replace(/\\\\([%#$&])/g, "\\$1")
+    .replace(/\\(_\{)/g, "$1")
+    .replace(/\\(\^\{)/g, "$1");
+}
+
+function formatImageMarkdown(node: JSONContent): string {
+  const src: string = node.attrs?.src ?? "";
+  const localPath: string = node.attrs?.["data-local-path"] ?? "";
+  const alt = node.attrs?.alt || "image";
+  const rawWidth = node.attrs?.width;
+  const width =
+    typeof rawWidth === "number"
+      ? rawWidth
+      : rawWidth
+        ? parseInt(String(rawWidth), 10)
+        : NaN;
+
+  let target = src;
+  if (localPath) {
+    const normalized = localPath.replace(/\\/g, "/");
+    target = /\s/.test(normalized) ? encodeURI(normalized) : normalized;
+  }
+
+  if (!Number.isNaN(width) && width > 0) {
+    return `<img src="${escapeAttr(target)}" alt="${escapeAttr(alt)}" width="${Math.round(width)}" />`;
+  }
+  return `![${alt}](${target})`;
+}
+
+function serializeInline(nodes: JSONContent[] | undefined): string {
+  if (!nodes) return "";
+  const parts: string[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    const prev = i > 0 ? nodes[i - 1] : null;
+    if (node.type === "hardBreak") {
+      parts.push("\n");
+    } else if (node.type === "mathInline") {
+      parts.push(`$${cleanTexForExport(node.attrs?.tex)}$`);
+    } else if (node.type === "image") {
+      if (prev?.type === "image") parts.push(" ");
+      parts.push(formatImageMarkdown(node));
+    } else if (node.type === "text") {
+      let txt = node.text ?? "";
+      const marks = node.marks ?? [];
+      const hasCode = marks.some((m) => m.type === "code");
+      if (hasCode) {
+        txt = `\`${txt}\``;
+      } else {
+        const link = marks.find((m) => m.type === "link");
+        if (link) txt = `[${txt}](${link.attrs?.href ?? ""})`;
+        if (marks.some((m) => m.type === "strike")) txt = `~~${txt}~~`;
+        if (marks.some((m) => m.type === "bold")) txt = `**${txt}**`;
+        if (marks.some((m) => m.type === "italic")) txt = `*${txt}*`;
+        if (marks.some((m) => m.type === "underline") && !link) txt = `<u>${txt}</u>`;
+      }
+      parts.push(txt);
+    } else {
+      parts.push(serializeInline(node.content));
+    }
+  }
+  return parts.join("");
+}
+
+function serializeTableCellBlocks(blocks: JSONContent[] | undefined): string[] {
+  if (!blocks || blocks.length === 0) return [];
+  const parts: string[] = [];
+  for (const b of blocks) {
+    switch (b.type) {
+      case "paragraph":
+      case "heading": {
+        const text = serializeInline(b.content).trim();
+        if (text) parts.push(text.replace(/\n+/g, "<br>"));
+        break;
+      }
+      case "image": {
+        parts.push(formatImageMarkdown(b));
+        break;
+      }
+      case "mathInline": {
+        parts.push(`$${cleanTexForExport(b.attrs?.tex)}$`);
+        break;
+      }
+      case "mathBlock": {
+        const tex = cleanTexForExport(b.attrs?.tex).replace(/\s*\n+\s*/g, " ");
+        if (tex) parts.push(`$$${tex}$$`);
+        break;
+      }
+      case "codeBlock": {
+        const code = (b.content ?? []).map((c) => c.text ?? "").join("").trim().replace(/\n+/g, " ");
+        if (code) parts.push(`\`${code}\``);
+        break;
+      }
+      case "blockquote": {
+        const inner = serializeTableCellBlocks(b.content);
+        if (inner.length > 0) parts.push(`> ${inner.join("<br>")}`);
+        break;
+      }
+      case "horizontalRule": {
+        parts.push("---");
+        break;
+      }
+      case "bulletList": {
+        for (const item of b.content ?? []) {
+          const inner = serializeTableCellBlocks(item.content).join("<br>");
+          if (inner) parts.push(`- ${inner}`);
+        }
+        break;
+      }
+      case "orderedList": {
+        let num = Number(b.attrs?.start ?? 1);
+        for (const item of b.content ?? []) {
+          const inner = serializeTableCellBlocks(item.content).join("<br>");
+          if (inner) parts.push(`${num}. ${inner}`);
+          num += 1;
+        }
+        break;
+      }
+      case "taskList": {
+        for (const item of b.content ?? []) {
+          const mark = item.attrs?.checked ? "[x]" : "[ ]";
+          const inner = serializeTableCellBlocks(item.content).join("<br>");
+          if (inner) parts.push(`- ${mark} ${inner}`);
+        }
+        break;
+      }
+      default: {
+        if (b.content) {
+          const inner = serializeInline(b.content).trim();
+          if (inner) parts.push(inner);
+        }
+        break;
+      }
+    }
+  }
+  return parts;
+}
+
+function serializeBlocks(nodes: JSONContent[] | undefined, listDepth = 0): string[] {
+  if (!nodes) return [];
+  const out: string[] = [];
+  let inlineBuf: JSONContent[] = [];
+  const flushInline = () => {
+    if (inlineBuf.length > 0) {
+      out.push(serializeInline(inlineBuf));
+      inlineBuf = [];
+    }
+  };
+
+  for (const node of nodes) {
+    if (
+      node.type === "text" ||
+      node.type === "mathInline" ||
+      node.type === "hardBreak" ||
+      node.type === "image"
+    ) {
+      inlineBuf.push(node);
+      continue;
+    }
+    flushInline();
+    switch (node.type) {
+      case "heading": {
+        const lvl = node.attrs?.level ?? 1;
+        const text = serializeInline(node.content).trim();
+        out.push(`${"#".repeat(lvl)} ${text}`, "");
+        break;
+      }
+      case "paragraph": {
+        const text = serializeInline(node.content);
+        if (listDepth > 0) {
+          out.push(text);
+        } else {
+          out.push(text, "");
+        }
+        break;
+      }
+      case "mathBlock": {
+        out.push("$$", cleanTexForExport(node.attrs?.tex), "$$", "");
+        break;
+      }
+      case "codeBlock": {
+        const lang = node.attrs?.language ?? "";
+        const code = (node.content ?? []).map((c) => c.text ?? "").join("");
+        out.push(`\`\`\`${lang}`, code, "```", "");
+        break;
+      }
+      case "blockquote": {
+        const innerLines = serializeBlocks(node.content, 0)
+          .filter((l, i, arr) => !(l === "" && i === arr.length - 1));
+        for (const l of innerLines) {
+          out.push(l ? `> ${l}` : ">");
+        }
+        out.push("");
+        break;
+      }
+      case "horizontalRule": {
+        out.push("---", "");
+        break;
+      }
+      case "bulletList": {
+        for (const item of node.content ?? []) {
+          const parts = serializeBlocks(item.content, listDepth + 1);
+          const indent = "  ".repeat(listDepth);
+          if (parts.length > 0) {
+            out.push(`${indent}- ${parts[0]}`);
+            for (const extra of parts.slice(1)) {
+              out.push(extra.startsWith("  ") || extra.startsWith("- ") || /^\d+\./.test(extra) ? extra : `${indent}  ${extra}`);
+            }
+          }
+        }
+        if (listDepth === 0) out.push("");
+        break;
+      }
+      case "orderedList": {
+        let num = Number(node.attrs?.start ?? 1);
+        for (const item of node.content ?? []) {
+          const parts = serializeBlocks(item.content, listDepth + 1);
+          const indent = "  ".repeat(listDepth);
+          if (parts.length > 0) {
+            out.push(`${indent}${num}. ${parts[0]}`);
+            for (const extra of parts.slice(1)) {
+              out.push(extra.startsWith("  ") || extra.startsWith("- ") || /^\d+\./.test(extra) ? extra : `${indent}  ${extra}`);
+            }
+          }
+          num += 1;
+        }
+        if (listDepth === 0) out.push("");
+        break;
+      }
+      case "taskList": {
+        for (const item of node.content ?? []) {
+          const checked = Boolean(item.attrs?.checked);
+          const parts = serializeBlocks(item.content, listDepth + 1);
+          const indent = "  ".repeat(listDepth);
+          const mark = checked ? "[x]" : "[ ]";
+          if (parts.length > 0) {
+            out.push(`${indent}- ${mark} ${parts[0]}`);
+            for (const extra of parts.slice(1)) {
+              out.push(`${indent}  ${extra}`);
+            }
+          }
+        }
+        if (listDepth === 0) out.push("");
+        break;
+      }
+      case "table": {
+        const rows = node.content ?? [];
+        if (rows.length === 0) break;
+        const alignments: string[] = [];
+        const firstRowCells = rows[0].content ?? [];
+        for (const cell of firstRowCells) {
+          const p = cell.content?.[0];
+          const align = p?.attrs?.textAlign || cell.attrs?.textAlign || "left";
+          if (align === "center") alignments.push(":---:");
+          else if (align === "right") alignments.push("---:");
+          else alignments.push(":---");
+        }
+        rows.forEach((row, rIdx) => {
+          const cells = (row.content ?? []).map((cell) => {
+            const cellText = serializeTableCellBlocks(cell.content)
+              .filter(Boolean)
+              .join("<br>")
+              .replace(/(?<!\\)\|/g, "\\|");
+            return cellText || " ";
+          });
+          out.push(`| ${cells.join(" | ")} |`);
+          if (rIdx === 0) {
+            out.push(`| ${alignments.join(" | ")} |`);
+          }
+        });
+        out.push("");
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  flushInline();
+
+  return out;
+}
+
+export function tiptapJsonToMarkdown(doc: JSONContent): string {
+  const lines = serializeBlocks(doc.content, 0);
+  while (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  return lines.length ? lines.join("\n") + "\n" : "";
+}
+
+export function sliceToMarkdown(slice: {
+  content: { toJSON(): JSONContent[] | null };
+}): string {
+  const jsonNodes = (slice.content.toJSON() as JSONContent[] | null) ?? [];
+  if (jsonNodes.length === 0) return "";
+  const markdown = tiptapJsonToMarkdown({ type: "doc", content: jsonNodes });
+  return markdown.replace(/\n+$/, "");
+}

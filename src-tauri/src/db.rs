@@ -1,0 +1,252 @@
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+static UUID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub fn new_uuid() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = UUID_SEQ.fetch_add(1, Ordering::Relaxed) as u128;
+    let pid = std::process::id() as u128;
+    let mixed = nanos ^ (seq << 32) ^ (pid << 48);
+    format!("{:016x}{:08x}", mixed as u64, (nanos >> 64) as u32 ^ seq as u32)
+}
+
+pub struct DbState {
+    pub conn: Mutex<Connection>,
+    pub db_path: PathBuf,
+    pub uploads_dir: PathBuf,
+    pub vault_dir: PathBuf,
+    pub dirty_vault: Mutex<HashSet<i64>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowBoundsState {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+pub struct WindowTrackState {
+    pub bounds: Mutex<WindowBoundsState>,
+    pub closing: Mutex<bool>,
+}
+
+fn find_legacy_workspace_root() -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok()?;
+    let candidates = [
+        cwd.clone(),
+        cwd.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| cwd.clone()),
+    ];
+    for c in candidates {
+        if c.join("learning_notebook.db").exists() {
+            return Some(c);
+        }
+    }
+    None
+}
+
+fn copy_dir_recursive_missing(src: &Path, dst: &Path) {
+    if !src.exists() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(dst);
+    if let Ok(entries) = std::fs::read_dir(src) {
+        for entry in entries.flatten() {
+            let s_path = entry.path();
+            let d_path = dst.join(entry.file_name());
+            if s_path.is_dir() {
+                copy_dir_recursive_missing(&s_path, &d_path);
+            } else if !d_path.exists() {
+                let _ = std::fs::copy(&s_path, &d_path);
+            }
+        }
+    }
+}
+
+pub fn resolve_appdata_paths(appdata_dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let _ = std::fs::create_dir_all(appdata_dir);
+    let db_path = appdata_dir.join("learning_notebook.db");
+    let uploads_dir = appdata_dir.join("uploads");
+    let vault_dir = appdata_dir.join("vault");
+    let _ = std::fs::create_dir_all(&uploads_dir);
+    let _ = std::fs::create_dir_all(&vault_dir);
+
+    // One-time migration from legacy project-folder DB/uploads into AppData\Local on C: drive
+    if !db_path.exists() {
+        if let Some(legacy_root) = find_legacy_workspace_root() {
+            let legacy_db = legacy_root.join("learning_notebook.db");
+            if legacy_db.exists() {
+                if let Ok(legacy_conn) = Connection::open(&legacy_db) {
+                    let _ = legacy_conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+                }
+                let _ = std::fs::copy(&legacy_db, &db_path);
+            }
+            copy_dir_recursive_missing(&legacy_root.join("assets").join("uploads"), &uploads_dir);
+        }
+    } else if let Some(legacy_root) = find_legacy_workspace_root() {
+        copy_dir_recursive_missing(&legacy_root.join("assets").join("uploads"), &uploads_dir);
+    }
+
+    (db_path, uploads_dir, vault_dir)
+}
+
+pub fn load_window_bounds(conn: &Connection) -> Option<WindowBoundsState> {
+    let raw: Option<String> = conn
+        .query_row("SELECT value FROM app_state WHERE key = 'window_state'", [], |r| r.get(0))
+        .optional()
+        .ok()
+        .flatten();
+    raw.and_then(|s| serde_json::from_str::<WindowBoundsState>(&s).ok())
+}
+
+pub fn save_window_bounds(conn: &Connection, bounds: &WindowBoundsState) {
+    if let Ok(json) = serde_json::to_string(bounds) {
+        let _ = conn.execute(
+            "INSERT INTO app_state (key, value) VALUES ('window_state', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![json],
+        );
+    }
+}
+
+pub fn checkpoint_wal(conn: &Connection) {
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+}
+
+pub fn init_connection(db_path: &PathBuf) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(db_path)?;
+    conn.execute_batch(
+        "
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA temp_store = MEMORY;
+        PRAGMA cache_size = -64000;
+        PRAGMA mmap_size = 268435456;
+        PRAGMA busy_timeout = 5000;
+        PRAGMA foreign_keys = ON;
+        ",
+    )?;
+
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS topics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name VARCHAR(255) NOT NULL UNIQUE,
+            is_deleted BOOLEAN NOT NULL DEFAULT 0,
+            order_index INTEGER NOT NULL DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS topic_hierarchy (
+            parent_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+            child_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+            PRIMARY KEY (parent_id, child_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS tags (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name VARCHAR(50) NOT NULL UNIQUE
+        );
+
+        CREATE TABLE IF NOT EXISTS topic_tags (
+            topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+            tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+            PRIMARY KEY (topic_id, tag_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            topic_id INTEGER REFERENCES topics(id) ON DELETE CASCADE,
+            title VARCHAR(255),
+            content TEXT NOT NULL DEFAULT '',
+            section_type VARCHAR(50) DEFAULT 'NOTES',
+            is_daily BOOLEAN DEFAULT 0,
+            daily_date VARCHAR(50),
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS note_references (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+            referenced_topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE
+        );
+
+        DROP TABLE IF EXISTS note_versions;
+        DROP INDEX IF EXISTS ix_note_versions_note_saved;
+
+        CREATE TABLE IF NOT EXISTS tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+            content VARCHAR(500) NOT NULL,
+            is_completed BOOLEAN DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS planner_tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title VARCHAR(255) NOT NULL,
+            description TEXT DEFAULT '',
+            status VARCHAR(50) DEFAULT 'todo',
+            due_date DATE,
+            tracked_seconds INTEGER DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS journal_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            entry_date VARCHAR(50) NOT NULL UNIQUE,
+            content TEXT DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS app_state (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_topic_hierarchy_child_id ON topic_hierarchy (child_id);
+        CREATE INDEX IF NOT EXISTS ix_topic_tags_tag_id ON topic_tags (tag_id);
+        CREATE INDEX IF NOT EXISTS ix_topics_deleted_order ON topics (is_deleted, order_index);
+        CREATE INDEX IF NOT EXISTS ix_notes_topic_section ON notes (topic_id, section_type);
+        CREATE INDEX IF NOT EXISTS ix_notes_daily_date ON notes (is_daily, daily_date);
+        CREATE INDEX IF NOT EXISTS ix_note_references_note_id ON note_references (note_id);
+        CREATE INDEX IF NOT EXISTS ix_note_references_topic_id ON note_references (referenced_topic_id);
+        CREATE INDEX IF NOT EXISTS ix_tasks_topic_id ON tasks (topic_id);
+        CREATE INDEX IF NOT EXISTS ix_planner_tasks_status_due ON planner_tasks (status, due_date);
+        ",
+    )?;
+
+    // Ensure every topic has a persistent UUID for self-contained .folium vault storage
+    let has_uuid: bool = conn
+        .prepare("PRAGMA table_info(topics)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .any(|col| col == "uuid");
+    if !has_uuid {
+        conn.execute("ALTER TABLE topics ADD COLUMN uuid TEXT", [])?;
+    }
+    conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS ix_topics_uuid ON topics (uuid);")?;
+
+    let missing_ids: Vec<i64> = conn
+        .prepare("SELECT id FROM topics WHERE uuid IS NULL OR TRIM(uuid) = ''")?
+        .query_map([], |r| r.get(0))?
+        .filter_map(|r| r.ok())
+        .collect();
+    for tid in missing_ids {
+        conn.execute(
+            "UPDATE topics SET uuid = ?1 WHERE id = ?2",
+            params![new_uuid(), tid],
+        )?;
+    }
+
+    Ok(conn)
+}

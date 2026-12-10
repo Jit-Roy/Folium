@@ -1,0 +1,241 @@
+mod commands;
+mod db;
+mod vault;
+
+use db::{
+    checkpoint_wal, init_connection, load_window_bounds, resolve_appdata_paths,
+    save_window_bounds, DbState, WindowBoundsState, WindowTrackState,
+};
+use std::collections::HashSet;
+use std::sync::Mutex;
+use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WindowEvent};
+
+fn is_position_on_any_monitor(
+    win: &tauri::WebviewWindow,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+) -> bool {
+    let Ok(monitors) = win.available_monitors() else {
+        return true;
+    };
+    if monitors.is_empty() {
+        return true;
+    }
+    let rx2 = x.saturating_add(w as i32);
+    let ry2 = y.saturating_add(h as i32);
+    for m in monitors {
+        let mp = m.position();
+        let ms = m.size();
+        let mx2 = mp.x.saturating_add(ms.width as i32);
+        let my2 = mp.y.saturating_add(ms.height as i32);
+        let overlap_x = (rx2.min(mx2) - x.max(mp.x)).max(0);
+        let overlap_y = (ry2.min(my2) - y.max(mp.y)).max(0);
+        if overlap_x >= 80 && overlap_y >= 40 {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_shell::init())
+        .setup(|app| {
+            let appdata_dir = app
+                .path()
+                .app_local_data_dir()
+                .expect("Failed to resolve AppData Local directory");
+            let (db_path, uploads_dir, vault_dir) = resolve_appdata_paths(&appdata_dir);
+            let conn = init_connection(&db_path).expect("Failed to initialize SQLite database");
+            let _ = vault::migrate_legacy_and_recover_vaults(&conn, &vault_dir, &uploads_dir);
+            let saved_bounds = load_window_bounds(&conn);
+
+            app.manage(DbState {
+                conn: Mutex::new(conn),
+                db_path,
+                uploads_dir,
+                vault_dir,
+                dirty_vault: Mutex::new(HashSet::new()),
+            });
+
+            let initial_bounds = saved_bounds.clone().unwrap_or(WindowBoundsState {
+                x: 100,
+                y: 60,
+                width: 1520,
+                height: 900,
+                maximized: false,
+            });
+
+            app.manage(WindowTrackState {
+                bounds: Mutex::new(initial_bounds.clone()),
+                closing: Mutex::new(false),
+            });
+
+            if let Some(main_win) = app.get_webview_window("main") {
+                if let Some(ref b) = saved_bounds {
+                    let w = b.width.max(960);
+                    let h = b.height.max(620);
+                    let _ = main_win.set_size(Size::Physical(PhysicalSize::new(w, h)));
+                    if is_position_on_any_monitor(&main_win, b.x, b.y, w, h) {
+                        let _ = main_win
+                            .set_position(Position::Physical(PhysicalPosition::new(b.x, b.y)));
+                    }
+                    if b.maximized {
+                        let _ = main_win.maximize();
+                    }
+                }
+                let _ = main_win.show();
+                let _ = main_win.set_focus();
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::Moved(pos) => {
+                    if window.is_minimized().unwrap_or(false)
+                        || window.is_maximized().unwrap_or(false)
+                    {
+                        return;
+                    }
+                    let track = window.state::<WindowTrackState>();
+                    let db = window.state::<DbState>();
+                    if let Ok(mut b) = track.bounds.lock() {
+                        b.x = pos.x;
+                        b.y = pos.y;
+                        b.maximized = false;
+                        if let Ok(conn) = db.conn.lock() {
+                            save_window_bounds(&conn, &b);
+                        }
+                    };
+                }
+                WindowEvent::Resized(size) => {
+                    if window.is_minimized().unwrap_or(false) {
+                        return;
+                    }
+                    let is_max = window.is_maximized().unwrap_or(false);
+                    let track = window.state::<WindowTrackState>();
+                    let db = window.state::<DbState>();
+                    if let Ok(mut b) = track.bounds.lock() {
+                        b.maximized = is_max;
+                        if !is_max && size.width >= 400 && size.height >= 300 {
+                            b.width = size.width;
+                            b.height = size.height;
+                            if let Ok(pos) = window.outer_position() {
+                                b.x = pos.x;
+                                b.y = pos.y;
+                            }
+                        }
+                        if let Ok(conn) = db.conn.lock() {
+                            save_window_bounds(&conn, &b);
+                        }
+                    };
+                }
+                WindowEvent::CloseRequested { api, .. } => {
+                    let track = window.state::<WindowTrackState>();
+                    let db = window.state::<DbState>();
+                    let is_max = window.is_maximized().unwrap_or(false);
+                    let is_min = window.is_minimized().unwrap_or(false);
+
+                    if let Ok(mut b) = track.bounds.lock() {
+                        b.maximized = is_max;
+                        if !is_max && !is_min {
+                            if let Ok(sz) = window.inner_size() {
+                                if sz.width >= 400 && sz.height >= 300 {
+                                    b.width = sz.width;
+                                    b.height = sz.height;
+                                }
+                            }
+                            if let Ok(pos) = window.outer_position() {
+                                b.x = pos.x;
+                                b.y = pos.y;
+                            }
+                        }
+                        if let Ok(conn) = db.conn.lock() {
+                            save_window_bounds(&conn, &b);
+                        }
+                    };
+
+                    let mut already_closing = false;
+                    if let Ok(mut flag) = track.closing.lock() {
+                        if *flag {
+                            already_closing = true;
+                        } else {
+                            *flag = true;
+                        }
+                    };
+
+                    if !already_closing {
+                        api.prevent_close();
+                        let _ = window.emit("folium://close-requested", ());
+                        let app_handle = window.app_handle().clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(900));
+                            if let Some(win) = app_handle.get_webview_window("main") {
+                                if let Some(db_state) = app_handle.try_state::<DbState>() {
+                                    commands::flush_dirty_vault_state(&db_state);
+                                    if let Ok(conn) = db_state.conn.lock() {
+                                        checkpoint_wal(&conn);
+                                    }
+                                }
+                                let _ = win.destroy();
+                            }
+                        });
+                    }
+                }
+                _ => {}
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::list_topics_tree,
+            commands::create_topic,
+            commands::rename_topic,
+            commands::delete_topic,
+            commands::reorder_topic,
+            commands::move_topic,
+            commands::add_topic_tag,
+            commands::remove_topic_tag,
+            commands::get_note,
+            commands::save_note,
+            commands::flush_vault,
+            commands::export_folium_package,
+            commands::import_folium_package,
+            commands::search_notes,
+            commands::save_uploaded_image,
+            commands::save_uploaded_image_bytes,
+            commands::export_text_file,
+            commands::list_topic_tasks,
+            commands::create_topic_task,
+            commands::toggle_topic_task,
+            commands::delete_topic_task,
+            commands::list_planner_tasks,
+            commands::create_planner_task,
+            commands::update_planner_task,
+            commands::delete_planner_task,
+            commands::carry_forward_tasks,
+            commands::archive_completed_tasks,
+            commands::list_journal_entries,
+            commands::get_journal_entry,
+            commands::upsert_journal_entry,
+            commands::delete_journal_entry,
+            commands::get_app_state,
+            commands::set_app_state,
+            commands::set_app_state_batch,
+            commands::get_all_app_state,
+            commands::get_db_path,
+            commands::get_vault_path,
+            commands::confirm_app_close,
+            commands::ref_browser_navigate,
+            commands::ref_browser_bounds,
+            commands::ref_browser_back,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Folium");
+}

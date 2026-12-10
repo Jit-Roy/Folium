@@ -1,0 +1,1152 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  Edit3,
+  FileInput,
+  FilePlus,
+  FileText,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  PanelLeftClose,
+  Plus,
+  Search,
+  Settings,
+  Trash2,
+  X,
+} from "lucide-react";
+import { api } from "../api";
+import type { TopicNode } from "../types";
+import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
+
+interface NotesSidebarProps {
+  topics: TopicNode[];
+  selectedTopicId: number | null;
+  onSelectTopic: (topicId: number) => void;
+  onTreeChanged: (deletedIds?: number[]) => Promise<void>;
+  onOpenSettings: () => void;
+  onCollapseSidebar: () => void;
+  initialAppState: Record<string, string>;
+  onPersistState: (patch: Record<string, string>) => void;
+}
+
+export const NotesSidebar: React.FC<NotesSidebarProps> = ({
+  topics,
+  selectedTopicId,
+  onSelectTopic,
+  onTreeChanged,
+  onOpenSettings,
+  onCollapseSidebar,
+  initialAppState,
+  onPersistState,
+}) => {
+  const [search, setSearch] = useState("");
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [scopedRootId, setScopedRootId] = useState<number | null>(() => {
+    const raw = initialAppState["explorer_scoped_root_id"];
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isNaN(n) ? null : n;
+  });
+  const [moduleIds, setModuleIds] = useState<Set<number>>(() => {
+    try {
+      const parsed = JSON.parse(initialAppState["notes_module_ids"] || "[]");
+      return Array.isArray(parsed) ? new Set<number>(parsed.map(Number)) : new Set<number>();
+    } catch {
+      return new Set<number>();
+    }
+  });
+  const [filesSectionCollapsed, setFilesSectionCollapsed] = useState(
+    () => initialAppState["explorer_files_collapsed"] === "true",
+  );
+  const [expandedIds, setExpandedIds] = useState<Set<number>>(() => {
+    try {
+      const parsed = JSON.parse(initialAppState["notes_tree_expanded_ids"] || "[]");
+      return Array.isArray(parsed) ? new Set<number>(parsed.map(Number)) : new Set<number>();
+    } catch {
+      return new Set<number>();
+    }
+  });
+  const [collapsedAll, setCollapsedAll] = useState(
+    () => initialAppState["notes_tree_collapsed_all"] === "true",
+  );
+
+  const [creatingParentId, setCreatingParentId] = useState<number | null | undefined>(undefined);
+  const [creatingAsModule, setCreatingAsModule] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [renamingId, setRenamingId] = useState<number | null>(null);
+  const [renameText, setRenameText] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [hoveredId, setHoveredId] = useState<number | null>(null);
+  const [draggedId, setDraggedId] = useState<number | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuEntry[] } | null>(
+    null,
+  );
+
+  const dropdownRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    onPersistState({
+      explorer_scoped_root_id: scopedRootId !== null ? String(scopedRootId) : "",
+      notes_module_ids: JSON.stringify(Array.from(moduleIds)),
+      explorer_files_collapsed: String(filesSectionCollapsed),
+      notes_tree_expanded_ids: JSON.stringify(Array.from(expandedIds)),
+      notes_tree_collapsed_all: String(collapsedAll),
+    });
+  }, [
+    scopedRootId,
+    moduleIds,
+    filesSectionCollapsed,
+    expandedIds,
+    collapsedAll,
+    onPersistState,
+  ]);
+
+  useEffect(() => {
+    if (!dropdownOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setDropdownOpen(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDropdownOpen(false);
+    };
+    document.addEventListener("mousedown", onDocDown);
+    window.addEventListener("keydown", onEsc);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      window.removeEventListener("keydown", onEsc);
+    };
+  }, [dropdownOpen]);
+
+  const childrenMap = useMemo(() => {
+    const map = new Map<number | null, TopicNode[]>();
+    for (const t of topics) {
+      const p = t.parent_id ?? null;
+      const arr = map.get(p) ?? [];
+      arr.push(t);
+      map.set(p, arr);
+    }
+    for (const arr of map.values()) {
+      arr.sort((a, b) => {
+        const aIsFolder = (map.get(a.id)?.length ?? 0) > 0 || moduleIds.has(a.id);
+        const bIsFolder = (map.get(b.id)?.length ?? 0) > 0 || moduleIds.has(b.id);
+        if (aIsFolder !== bIsFolder) return aIsFolder ? -1 : 1;
+        return a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
+      });
+    }
+    return map;
+  }, [topics, moduleIds]);
+
+  const topicsById = useMemo(() => {
+    const m = new Map<number, TopicNode>();
+    for (const t of topics) m.set(t.id, t);
+    return m;
+  }, [topics]);
+
+  // Clear scopedRootId if that module was deleted
+  useEffect(() => {
+    if (scopedRootId !== null && topics.length > 0 && !topicsById.has(scopedRootId)) {
+      setScopedRootId(null);
+    }
+  }, [scopedRootId, topics.length, topicsById]);
+
+  const isModule = (node: TopicNode): boolean => {
+    const hasKids = (childrenMap.get(node.id)?.length ?? 0) > 0;
+    return hasKids || moduleIds.has(node.id);
+  };
+
+  // Items eligible for the top dropdown: all root Modules (root topics that are modules or have children),
+  // plus any remaining root topics so user can jump into any top-level folder cleanly.
+  const rootFolders = useMemo(() => {
+    const roots = childrenMap.get(null) ?? [];
+    return roots.filter((r) => isModule(r));
+  }, [childrenMap, moduleIds]);
+
+  const scopedRootTopic = scopedRootId !== null ? topicsById.get(scopedRootId) ?? null : null;
+  const effectiveRootParentId: number | null = scopedRootTopic ? scopedRootTopic.id : null;
+
+  const visibleIds = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const matched = new Set<number>();
+
+    const checkNode = (node: TopicNode): boolean => {
+      const kids = childrenMap.get(node.id) ?? [];
+      let childMatch = false;
+      for (const k of kids) {
+        if (checkNode(k)) childMatch = true;
+      }
+      const nameMatch = !q || node.name.toLowerCase().includes(q);
+      const ok = nameMatch || childMatch;
+      if (ok) matched.add(node.id);
+      return ok;
+    };
+
+    for (const root of childrenMap.get(effectiveRootParentId) ?? []) {
+      checkNode(root);
+    }
+    return matched;
+  }, [childrenMap, effectiveRootParentId, search]);
+
+  const isExpanded = (id: number) => {
+    if (search.trim()) return true;
+    if (collapsedAll) return expandedIds.has(id);
+    return !expandedIds.has(-id);
+  };
+
+  const toggleExpand = (id: number) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (collapsedAll) {
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+      } else {
+        if (next.has(-id)) next.delete(-id);
+        else next.add(-id);
+      }
+      return next;
+    });
+  };
+
+  const handleCollapseAll = () => {
+    setCollapsedAll(true);
+    setExpandedIds(new Set());
+  };
+
+  const startCreate = (parentId: number | null, asModule: boolean) => {
+    setFilesSectionCollapsed(false);
+    setCreatingAsModule(asModule);
+    setCreatingParentId(parentId);
+    setNewName("");
+    if (parentId !== null && !isExpanded(parentId)) {
+      toggleExpand(parentId);
+    }
+  };
+
+  const submitCreate = async () => {
+    const trimmed = newName.trim();
+    const pId = creatingParentId === undefined ? effectiveRootParentId : creatingParentId;
+    const asMod = creatingAsModule;
+    setCreatingParentId(undefined);
+    setCreatingAsModule(false);
+    setNewName("");
+    if (!trimmed) return;
+    try {
+      setErrorMsg(null);
+      const newId = await api.createTopic(trimmed, pId);
+      if (asMod) {
+        setModuleIds((prev) => new Set(prev).add(newId));
+      }
+      if (pId !== null && collapsedAll) {
+        setExpandedIds((prev) => new Set(prev).add(pId));
+      }
+      await onTreeChanged();
+      if (!asMod) {
+        onSelectTopic(newId);
+      }
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  const submitRename = async (id: number) => {
+    const trimmed = renameText.trim();
+    setRenamingId(null);
+    if (!trimmed) return;
+    try {
+      setErrorMsg(null);
+      await api.renameTopic(id, trimmed);
+      await onTreeChanged();
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  const handleDelete = async (id: number) => {
+    setConfirmDeleteId(null);
+    const deleted = await api.deleteTopic(id);
+    if (scopedRootId !== null && deleted.includes(scopedRootId)) {
+      setScopedRootId(null);
+    }
+    setModuleIds((prev) => {
+      const next = new Set(prev);
+      deleted.forEach((d) => next.delete(d));
+      return next;
+    });
+    await onTreeChanged(deleted);
+  };
+
+  const handleReorder = async (id: number, dir: -1 | 1) => {
+    await api.reorderTopic(id, dir);
+    await onTreeChanged();
+  };
+
+  const handleDropOn = async (targetParentId: number | null) => {
+    if (draggedId === null || draggedId === targetParentId) return;
+    try {
+      await api.moveTopic(draggedId, targetParentId);
+      if (targetParentId !== null) {
+        setModuleIds((prev) => new Set(prev).add(targetParentId));
+      }
+      setDraggedId(null);
+      await onTreeChanged();
+    } catch (e) {
+      setErrorMsg(String(e));
+      setDraggedId(null);
+    }
+  };
+
+  const handleImportFolium = async (parentId: number | null) => {
+    const srcPath = await api.pickFoliumFile();
+    if (!srcPath) return;
+    try {
+      const imported = await api.importFoliumPackage(srcPath, parentId);
+      if (parentId !== null) {
+        setModuleIds((prev) => new Set(prev).add(parentId));
+        setExpandedIds((prev) => new Set(prev).add(parentId));
+      }
+      await onTreeChanged();
+      onSelectTopic(imported.id);
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  const renderNodes = (parentId: number | null, depth: number): React.ReactNode => {
+    const list = (childrenMap.get(parentId) ?? []).filter((t) => visibleIds.has(t.id));
+    return (
+      <>
+        {list.map((node) => {
+          const kids = (childrenMap.get(node.id) ?? []).filter((k) => visibleIds.has(k.id));
+          const nodeIsModule = isModule(node);
+          const hasExpandable = nodeIsModule || kids.length > 0 || creatingParentId === node.id;
+          const open = isExpanded(node.id);
+          const selected = selectedTopicId === node.id;
+          const hovered = hoveredId === node.id;
+          const confirming = confirmDeleteId === node.id;
+
+          return (
+            <div key={node.id} style={{ position: "relative" }}>
+              {/* VS Code vertical indent guide lines */}
+              {depth > 0 &&
+                Array.from({ length: depth }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      position: "absolute",
+                      left: 16 + idx * 14,
+                      top: 0,
+                      bottom: 0,
+                      width: 1,
+                      backgroundColor: "rgba(255,255,255,0.06)",
+                      pointerEvents: "none",
+                    }}
+                  />
+                ))}
+
+              <div
+                draggable={renamingId !== node.id}
+                onDragStart={(e) => {
+                  e.stopPropagation();
+                  setDraggedId(node.id);
+                }}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleDropOn(node.id);
+                }}
+                onMouseEnter={() => setHoveredId(node.id)}
+                onMouseLeave={() => setHoveredId((prev) => (prev === node.id ? null : prev))}
+                onClick={() => {
+                  if (nodeIsModule) {
+                    toggleExpand(node.id);
+                  }
+                  onSelectTopic(node.id);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const items: ContextMenuEntry[] = [
+                    {
+                      key: "open",
+                      label: "Open Note",
+                      icon: <FileText size={13} />,
+                      onClick: () => onSelectTopic(node.id),
+                    },
+                    {
+                      key: "new-subnote",
+                      label: "New Note Inside",
+                      icon: <FilePlus size={13} />,
+                      onClick: () => startCreate(node.id, false),
+                    },
+                    {
+                      key: "new-submodule",
+                      label: "New Sub-Module",
+                      icon: <FolderPlus size={13} />,
+                      onClick: () => startCreate(node.id, true),
+                    },
+                    {
+                      key: "import-folium-in",
+                      label: "Import .folium Note Here...",
+                      icon: <FileInput size={13} />,
+                      onClick: () => handleImportFolium(node.id),
+                    },
+                  ];
+                  if (node.parent_id === null) {
+                    items.push({
+                      key: "zoom",
+                      label: scopedRootId === node.id ? "Show All Notes" : "Open Module View",
+                      icon: <FolderOpen size={13} />,
+                      onClick: () => {
+                        setModuleIds((prev) => new Set(prev).add(node.id));
+                        setScopedRootId(scopedRootId === node.id ? null : node.id);
+                      },
+                    });
+                  }
+                  items.push(
+                    {
+                      key: "toggle-type",
+                      label: moduleIds.has(node.id) ? "Mark as Note" : "Mark as Module",
+                      icon: <Folder size={13} />,
+                      onClick: () => {
+                        setModuleIds((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(node.id)) next.delete(node.id);
+                          else next.add(node.id);
+                          return next;
+                        });
+                      },
+                    },
+                    {
+                      key: "rename",
+                      label: "Rename",
+                      icon: <Edit3 size={13} />,
+                      onClick: () => {
+                        setRenamingId(node.id);
+                        setRenameText(node.name);
+                      },
+                    },
+                    { type: "divider", key: "d1" },
+                    {
+                      key: "up",
+                      label: "Move Up",
+                      icon: <ArrowUp size={13} />,
+                      onClick: () => handleReorder(node.id, -1),
+                    },
+                    {
+                      key: "down",
+                      label: "Move Down",
+                      icon: <ArrowDown size={13} />,
+                      onClick: () => handleReorder(node.id, 1),
+                    },
+                    { type: "divider", key: "d2" },
+                    {
+                      key: "delete",
+                      label: "Delete",
+                      icon: <Trash2 size={13} />,
+                      danger: true,
+                      onClick: () => setConfirmDeleteId(node.id),
+                    },
+                  );
+                  setCtxMenu({ x: e.clientX, y: e.clientY, items });
+                }}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  height: 28,
+                  paddingLeft: 8 + depth * 14,
+                  paddingRight: 8,
+                  margin: "1px 8px",
+                  borderRadius: 6,
+                  cursor: "pointer",
+                  backgroundColor: selected ? "#2D2036" : hovered ? "#212121" : "transparent",
+                  border: selected ? "1px solid #4A315A" : "1px solid transparent",
+                  color: selected ? "#FFFFFF" : "#D4D4D4",
+                  userSelect: "none",
+                }}
+              >
+                <span
+                  onClick={(e) => {
+                    if (hasExpandable) {
+                      e.stopPropagation();
+                      toggleExpand(node.id);
+                    }
+                  }}
+                  style={{
+                    width: 15,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    color: "#777777",
+                    flexShrink: 0,
+                  }}
+                >
+                  {hasExpandable ? (
+                    open ? <ChevronDown size={13} /> : <ChevronRight size={13} />
+                  ) : null}
+                </span>
+
+                <span
+                  style={{
+                    width: 18,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    marginRight: 5,
+                    color: nodeIsModule ? "#B48EAD" : selected ? "#E2BFFF" : "#8E8E93",
+                    flexShrink: 0,
+                  }}
+                >
+                  {nodeIsModule ? (
+                    open ? <FolderOpen size={14} /> : <Folder size={14} />
+                  ) : (
+                    <FileText size={13.5} />
+                  )}
+                </span>
+
+                {renamingId === node.id ? (
+                  <input
+                    autoFocus
+                    value={renameText}
+                    onChange={(e) => setRenameText(e.target.value)}
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") submitRename(node.id);
+                      if (e.key === "Escape") setRenamingId(null);
+                    }}
+                    onBlur={() => submitRename(node.id)}
+                    style={inlineInputStyle}
+                  />
+                ) : (
+                  <span
+                    style={{
+                      flex: 1,
+                      fontSize: 12.5,
+                      fontWeight: nodeIsModule ? 600 : selected ? 500 : 400,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {node.name}
+                  </span>
+                )}
+
+                {(hovered || confirming) && renamingId !== node.id && (
+                  <div
+                    style={{ display: "flex", alignItems: "center", gap: 2, marginLeft: 4 }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {confirming ? (
+                      <>
+                        <button
+                          className="sidebar-action-btn"
+                          title="Confirm Delete"
+                          onClick={() => handleDelete(node.id)}
+                          style={{ background: "#5a2a2a" }}
+                        >
+                          <Check size={14} color="#ff8080" />
+                        </button>
+                        <button
+                          className="sidebar-action-btn"
+                          title="Cancel"
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          <X size={14} />
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          className="sidebar-action-btn"
+                          title="Rename"
+                          onClick={() => {
+                            setRenamingId(node.id);
+                            setRenameText(node.name);
+                          }}
+                        >
+                          <Edit3 size={14} />
+                        </button>
+                        <button
+                          className="sidebar-action-btn"
+                          title="New Note Inside"
+                          onClick={() => startCreate(node.id, false)}
+                        >
+                          <Plus size={15} />
+                        </button>
+                        <button
+                          className="sidebar-action-btn sidebar-action-btn--danger"
+                          title="Delete"
+                          onClick={() => setConfirmDeleteId(node.id)}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {open && (
+                <div>
+                  {renderNodes(node.id, depth + 1)}
+                  {creatingParentId === node.id && (
+                    <div
+                      style={{
+                        paddingLeft: 28 + (depth + 1) * 14,
+                        paddingRight: 12,
+                        margin: "3px 0",
+                      }}
+                    >
+                      <input
+                        autoFocus
+                        value={newName}
+                        onChange={(e) => setNewName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") submitCreate();
+                          if (e.key === "Escape") setCreatingParentId(undefined);
+                        }}
+                        onBlur={submitCreate}
+                        placeholder={creatingAsModule ? "Module name..." : "Note name..."}
+                        style={inlineInputStyle}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        {parentId === effectiveRootParentId && creatingParentId === effectiveRootParentId && (
+          <div style={{ padding: "4px 12px 4px 28px" }}>
+            <input
+              autoFocus
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") submitCreate();
+                if (e.key === "Escape") setCreatingParentId(undefined);
+              }}
+              onBlur={submitCreate}
+              placeholder={creatingAsModule ? "New module name..." : "New note name..."}
+              style={inlineInputStyle}
+            />
+          </div>
+        )}
+      </>
+    );
+  };
+
+  return (
+    <div
+      style={{
+        width: "100%",
+        flex: 1,
+        minWidth: 0,
+        height: "100%",
+        backgroundColor: "#181818",
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
+      }}
+    >
+      {/* Top Workspace / Module Dropdown Header + Collapse Sidebar Button */}
+      <div
+        ref={dropdownRef}
+        style={{
+          padding: "14px 12px 10px 14px",
+          borderBottom: "1px solid rgba(255,255,255,0.06)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 6,
+          position: "relative",
+          flexShrink: 0,
+        }}
+      >
+        <button
+          className={`icon-hover-btn ${dropdownOpen ? "icon-hover-btn--active" : ""}`}
+          type="button"
+          onClick={() => setDropdownOpen((o) => !o)}
+          style={{
+            maxWidth: "calc(100% - 34px)",
+            minWidth: 0,
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            padding: "4px 8px",
+            borderRadius: 6,
+            border: "none",
+            backgroundColor: dropdownOpen ? "#2d2036" : "transparent",
+            color: dropdownOpen ? "#e2bfff" : "#FFFFFF",
+            fontSize: 14,
+            fontWeight: 700,
+            cursor: "pointer",
+            textAlign: "left",
+          }}
+        >
+          <span
+            style={{
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {scopedRootTopic ? scopedRootTopic.name : "All Notes"}
+          </span>
+          <ChevronDown
+            size={14}
+            style={{
+              color: "#8E8E93",
+              flexShrink: 0,
+              transform: dropdownOpen ? "rotate(180deg)" : "none",
+              transition: "transform 120ms ease",
+            }}
+          />
+        </button>
+
+        <button
+          className="icon-hover-btn"
+          type="button"
+          title="Collapse Explorer Sidebar (Ctrl+B)"
+          onClick={onCollapseSidebar}
+          style={{
+            width: 26,
+            height: 26,
+            border: "none",
+            background: "transparent",
+            color: "#8E8E93",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            cursor: "pointer",
+            flexShrink: 0,
+          }}
+        >
+          <PanelLeftClose size={15} />
+        </button>
+
+        {dropdownOpen && (
+          <div
+            style={{
+              position: "absolute",
+              top: "calc(100% - 2px)",
+              left: 12,
+              right: 12,
+              zIndex: 110,
+              backgroundColor: "#1B1B1B",
+              border: "1px solid #303030",
+              borderRadius: 8,
+              padding: 5,
+              boxShadow: "0 14px 36px rgba(0, 0, 0, 0.72)",
+              maxHeight: 320,
+              overflowY: "auto",
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setScopedRootId(null);
+                setDropdownOpen(false);
+              }}
+              style={{
+                width: "100%",
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "7px 10px",
+                borderRadius: 5,
+                border: "none",
+                backgroundColor: scopedRootId === null ? "#2D2036" : "transparent",
+                color: scopedRootId === null ? "#FFFFFF" : "#D4D4D4",
+                fontSize: 12.5,
+                fontWeight: scopedRootId === null ? 600 : 400,
+                cursor: "pointer",
+                textAlign: "left",
+              }}
+            >
+              <span style={{ flex: 1 }}>All Notes</span>
+              {scopedRootId === null && <Check size={13} style={{ color: "#B48EAD" }} />}
+            </button>
+
+            <div
+              style={{
+                height: 1,
+                backgroundColor: "#2A2A2A",
+                margin: "5px 6px",
+              }}
+            />
+
+            <div
+              style={{
+                padding: "3px 10px 4px 10px",
+                fontSize: 10,
+                fontWeight: 700,
+                letterSpacing: 0.8,
+                color: "#777777",
+              }}
+            >
+              MODULES
+            </div>
+
+            {rootFolders.length === 0 ? (
+              <div style={{ padding: "6px 10px", fontSize: 11.5, color: "#666666" }}>
+                Create a module (+Folder) to scope into it cleanly.
+              </div>
+            ) : (
+              rootFolders.map((folder) => {
+                const active = scopedRootId === folder.id;
+                return (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    onClick={() => {
+                      setScopedRootId(folder.id);
+                      setDropdownOpen(false);
+                    }}
+                    style={{
+                      width: "100%",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      padding: "7px 10px",
+                      borderRadius: 5,
+                      border: "none",
+                      backgroundColor: active ? "#2D2036" : "transparent",
+                      color: active ? "#FFFFFF" : "#D4D4D4",
+                      fontSize: 12.5,
+                      fontWeight: active ? 600 : 400,
+                      cursor: "pointer",
+                      textAlign: "left",
+                    }}
+                  >
+                    <Folder size={14} style={{ color: "#B48EAD", flexShrink: 0 }} />
+                    <span
+                      style={{
+                        flex: 1,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {folder.name}
+                    </span>
+                    {active && <Check size={13} style={{ color: "#B48EAD" }} />}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Search + New Note / New Module Row */}
+      <div
+        style={{
+          padding: "10px 12px 8px 12px",
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+          flexShrink: 0,
+        }}
+      >
+        <div
+          style={{
+            flex: 1,
+            minWidth: 0,
+            height: 28,
+            backgroundColor: "#141414",
+            border: "1px solid #2A2A2A",
+            borderRadius: 6,
+            display: "flex",
+            alignItems: "center",
+            padding: "0 8px",
+            gap: 6,
+          }}
+        >
+          <Search size={13} color="#8E8E93" style={{ flexShrink: 0 }} />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={scopedRootTopic ? `Search in ${scopedRootTopic.name}...` : "Search notes..."}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              background: "transparent",
+              border: "none",
+              color: "#FFFFFF",
+              fontSize: 11.5,
+            }}
+          />
+          {search && (
+            <button
+              className="icon-hover-btn"
+              onClick={() => setSearch("")}
+              title="Clear"
+              style={{
+                width: 18,
+                height: 18,
+                background: "transparent",
+                border: "none",
+                color: "#8E8E93",
+                cursor: "pointer",
+                padding: 0,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
+
+        <button
+          className="icon-hover-box"
+          type="button"
+          title={scopedRootTopic ? `New Note in ${scopedRootTopic.name}` : "New Note"}
+          onClick={() => startCreate(effectiveRootParentId, false)}
+          style={squareActionBtnStyle}
+        >
+          <FilePlus size={14} />
+        </button>
+
+        <button
+          className="icon-hover-box"
+          type="button"
+          title={scopedRootTopic ? `New Sub-Module in ${scopedRootTopic.name}` : "New Module"}
+          onClick={() => startCreate(effectiveRootParentId, true)}
+          style={squareActionBtnStyle}
+        >
+          <FolderPlus size={14} />
+        </button>
+      </div>
+
+      {errorMsg && (
+        <div
+          onClick={() => setErrorMsg(null)}
+          style={{
+            margin: "4px 12px",
+            padding: "6px 10px",
+            background: "#3a1a1a",
+            borderRadius: 4,
+            color: "#ffb4b4",
+            fontSize: 11,
+            cursor: "pointer",
+          }}
+        >
+          {errorMsg}
+        </div>
+      )}
+
+      {/* VS Code-Style Collapsible Section Bar for File / Module Architecture */}
+      <div
+        onClick={() => setFilesSectionCollapsed((v) => !v)}
+        style={{
+          height: 26,
+          minHeight: 26,
+          padding: "0 10px 0 12px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          cursor: "pointer",
+          backgroundColor: "#151515",
+          borderTop: "1px solid #242424",
+          borderBottom: "1px solid #242424",
+          userSelect: "none",
+          flexShrink: 0,
+        }}
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 5,
+            minWidth: 0,
+            color: "#A0A0A0",
+            fontSize: 10.5,
+            fontWeight: 700,
+            letterSpacing: 0.8,
+          }}
+        >
+          {filesSectionCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {scopedRootTopic ? scopedRootTopic.name.toUpperCase() : "WORKSPACE"}
+          </span>
+        </div>
+
+        <button
+          className="icon-hover-btn"
+          type="button"
+          title="Collapse All Modules"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleCollapseAll();
+          }}
+          style={{
+            width: 22,
+            height: 22,
+            border: "none",
+            background: "transparent",
+            color: "#8E8E93",
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            cursor: "pointer",
+          }}
+        >
+          <ChevronsDownUp size={13} />
+        </button>
+      </div>
+
+      {/* Topics / Modules Tree */}
+      <div
+        style={{
+          flex: 1,
+          overflowY: "auto",
+          paddingTop: 4,
+          display: filesSectionCollapsed ? "none" : "block",
+        }}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={() => handleDropOn(effectiveRootParentId)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const items: ContextMenuEntry[] = [
+            {
+              key: "new-note",
+              label: scopedRootTopic ? `New Note in ${scopedRootTopic.name}` : "New Note",
+              icon: <FilePlus size={13} />,
+              onClick: () => startCreate(effectiveRootParentId, false),
+            },
+            {
+              key: "new-module",
+              label: scopedRootTopic ? `New Sub-Module in ${scopedRootTopic.name}` : "New Module",
+              icon: <FolderPlus size={13} />,
+              onClick: () => startCreate(effectiveRootParentId, true),
+            },
+            {
+              key: "import-folium",
+              label: "Import .folium Note...",
+              icon: <FileInput size={13} />,
+              onClick: () => handleImportFolium(effectiveRootParentId),
+            },
+            {
+              key: "expand-all",
+              label: "Expand All Modules",
+              icon: <FolderOpen size={13} />,
+              onClick: () => {
+                setCollapsedAll(false);
+                setExpandedIds(new Set());
+              },
+            },
+            {
+              key: "collapse-all",
+              label: "Collapse All Modules",
+              icon: <ChevronsDownUp size={13} />,
+              onClick: handleCollapseAll,
+            },
+          ];
+          if (scopedRootTopic) {
+            items.push(
+              { type: "divider", key: "d-scope" },
+              {
+                key: "show-all",
+                label: "Back to All Notes",
+                icon: <FolderOpen size={13} />,
+                onClick: () => setScopedRootId(null),
+              },
+            );
+          }
+          setCtxMenu({ x: e.clientX, y: e.clientY, items });
+        }}
+      >
+        {renderNodes(effectiveRootParentId, 0)}
+      </div>
+
+      {filesSectionCollapsed && <div style={{ flex: 1 }} />}
+
+      {/* Bottom Footer: Standalone Settings Row */}
+      <div
+        style={{
+          borderTop: "1px solid #2a2a2a",
+          height: 44,
+          minHeight: 44,
+          padding: "0 10px",
+          display: "flex",
+          alignItems: "center",
+          flexShrink: 0,
+        }}
+      >
+        <button
+          type="button"
+          title="Folium Settings"
+          onClick={onOpenSettings}
+          onMouseEnter={(e) => {
+            e.currentTarget.style.backgroundColor = "#242424";
+            e.currentTarget.style.color = "#FFFFFF";
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.backgroundColor = "transparent";
+            e.currentTarget.style.color = "#B0B0B0";
+          }}
+          style={{
+            width: "100%",
+            height: 32,
+            padding: "0 10px",
+            borderRadius: 6,
+            border: "none",
+            background: "transparent",
+            color: "#B0B0B0",
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            fontSize: 12.5,
+            fontWeight: 500,
+            cursor: "pointer",
+            textAlign: "left",
+          }}
+        >
+          <Settings size={14} style={{ color: "#B48EAD" }} />
+          <span>Settings</span>
+        </button>
+      </div>
+      {ctxMenu && (
+        <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />
+      )}
+    </div>
+  );
+};
+
+const squareActionBtnStyle: React.CSSProperties = {
+  width: 28,
+  height: 28,
+  borderRadius: 6,
+  border: "1px solid #2E2E2E",
+  backgroundColor: "#202020",
+  color: "#D4D4D4",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  cursor: "pointer",
+  flexShrink: 0,
+};
+
+const inlineInputStyle: React.CSSProperties = {
+  width: "100%",
+  background: "#1e1e1e",
+  border: "1px solid #B48EAD",
+  borderRadius: 4,
+  color: "#fff",
+  fontSize: 13,
+  padding: "3px 6px",
+};

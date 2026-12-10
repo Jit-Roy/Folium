@@ -1,0 +1,1962 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EditorContent, useEditor } from "@tiptap/react";
+import { TextSelection } from "@tiptap/pm/state";
+import StarterKit from "@tiptap/starter-kit";
+import Underline from "@tiptap/extension-underline";
+import Link from "@tiptap/extension-link";
+import Placeholder from "@tiptap/extension-placeholder";
+import TaskList from "@tiptap/extension-task-list";
+import TaskItem from "@tiptap/extension-task-item";
+import Table from "@tiptap/extension-table";
+import TableRow from "@tiptap/extension-table-row";
+import TableHeader from "@tiptap/extension-table-header";
+import TableCell from "@tiptap/extension-table-cell";
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  Bold,
+  CheckSquare,
+  ClipboardPaste,
+  Code,
+  Columns,
+  Copy,
+  FileCode2,
+  FileOutput,
+  FileText,
+  GitBranch,
+  HelpCircle,
+  Image as ImageIcon,
+  Italic,
+  Link as LinkIcon,
+  List,
+  ListOrdered,
+  Lock,
+  Minus,
+  Package,
+  PanelRight,
+  Pin,
+  Quote,
+  Rows,
+  Scissors,
+  Search,
+  Sigma,
+  Sparkles,
+  Strikethrough,
+  Table as TableIcon,
+  Trash2,
+  Underline as UnderlineIcon,
+  Unlock,
+  X,
+} from "lucide-react";
+import { api } from "../api";
+import { openDarkPrompt } from "../lib/darkPrompt";
+import { FoliumHorizontalRule } from "../lib/horizontalRuleExtension";
+import { FoliumImage } from "../lib/imageExtension";
+import { MathBlock, MathInline } from "../lib/katexExtension";
+import {
+  looksLikeMarkdownOrMath,
+  markdownAndLatexToHtml,
+  sliceToMarkdown,
+  tiptapJsonToMarkdown,
+} from "../lib/markdown";
+import type { SectionType, TopicNode } from "../types";
+import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
+import type { OutlineEntry } from "./KnowledgePanel";
+
+const SECTION_ITEMS: { key: SectionType; label: string; icon: React.ReactNode }[] = [
+  { key: "NOTES", label: "NOTES", icon: <FileText size={16} /> },
+  { key: "QUESTIONS", label: "QUESTIONS", icon: <HelpCircle size={16} /> },
+  { key: "RESOURCES", label: "RESOURCES", icon: <LinkIcon size={16} /> },
+  { key: "SUB TOPICS", label: "SUB TOPICS", icon: <GitBranch size={16} /> },
+];
+
+const AlignableTableHeader = TableHeader.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      textAlign: {
+        default: null,
+        parseHTML: (el) => el.style.textAlign || el.getAttribute("align") || null,
+        renderHTML: (attrs) => (attrs.textAlign ? { style: `text-align: ${attrs.textAlign}` } : {}),
+      },
+    };
+  },
+});
+
+const AlignableTableCell = TableCell.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      textAlign: {
+        default: null,
+        parseHTML: (el) => el.style.textAlign || el.getAttribute("align") || null,
+        renderHTML: (attrs) => (attrs.textAlign ? { style: `text-align: ${attrs.textAlign}` } : {}),
+      },
+    };
+  },
+});
+
+function hydrateHtmlImages(html: string): string {
+  if (!html || !html.includes("<img")) return html;
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  doc.querySelectorAll("img").forEach((img) => {
+    const localPath = img.getAttribute("data-local-path");
+    if (localPath) {
+      img.setAttribute("src", api.toAssetUrl(localPath));
+    }
+  });
+  return doc.body.innerHTML;
+}
+
+const resolvePasteImage = (fsPath: string) => ({
+  src: api.toAssetUrl(fsPath),
+  localPath: fsPath,
+});
+
+function blobToBase64(blob: Blob): Promise<{ base64: string; ext: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      const comma = result.indexOf(",");
+      const base64 = comma >= 0 ? result.slice(comma + 1) : result;
+      const mime = blob.type || "image/png";
+      let ext = mime.split("/")[1]?.split(";")[0]?.toLowerCase() || "png";
+      if (ext === "jpeg") ext = "jpg";
+      if (ext === "svg+xml") ext = "svg";
+      resolve({ base64, ext });
+    };
+    reader.onerror = () => reject(new Error("Failed to read clipboard image"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function copyImageToClipboard(src: string, fallbackText: string) {
+  try {
+    const imgEl = new window.Image();
+    imgEl.crossOrigin = "anonymous";
+    await new Promise<void>((resolve, reject) => {
+      imgEl.onload = () => resolve();
+      imgEl.onerror = () => reject(new Error("Image load failed"));
+      imgEl.src = src;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = imgEl.naturalWidth || imgEl.width;
+    canvas.height = imgEl.naturalHeight || imgEl.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("No canvas context");
+    ctx.drawImage(imgEl, 0, 0);
+    const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/png"));
+    if (!blob) throw new Error("Blob export failed");
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+  } catch {
+    if (fallbackText) {
+      await navigator.clipboard.writeText(fallbackText).catch(() => {});
+    }
+  }
+}
+
+function parseLocalPathFromImgSrc(src: string): string | null {
+  if (/^file:\/\//i.test(src)) {
+    return decodeURI(src.replace(/^file:\/+/i, "")).replace(/\//g, "\\");
+  }
+  if (/^[a-zA-Z]:[\\/]/.test(src)) {
+    return decodeURI(src).replace(/\//g, "\\");
+  }
+  return null;
+}
+
+async function hydrateClipboardHtmlImages(html: string, topicId: number | null): Promise<string> {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const imgs = Array.from(doc.querySelectorAll("img"));
+  await Promise.all(
+    imgs.map(async (img) => {
+      const src = img.getAttribute("src") ?? "";
+      if (src.startsWith("data:image/")) {
+        const match = /^data:image\/([a-zA-Z0-9+.-]+);base64,([\s\S]+)$/.exec(src);
+        if (match) {
+          let ext = match[1].toLowerCase();
+          if (ext === "jpeg") ext = "jpg";
+          if (ext === "svg+xml") ext = "svg";
+          try {
+            const stored = await api.saveUploadedImageBytes(match[2], ext, topicId ?? undefined);
+            img.setAttribute("src", api.toAssetUrl(stored));
+            img.setAttribute("data-local-path", stored);
+          } catch {
+            // Keep original if write fails
+          }
+        }
+      } else {
+        const fsPath = parseLocalPathFromImgSrc(src);
+        if (fsPath) {
+          img.setAttribute("src", api.toAssetUrl(fsPath));
+          img.setAttribute("data-local-path", fsPath);
+        }
+      }
+    }),
+  );
+  return doc.body.innerHTML;
+}
+
+interface Props {
+  openTabIds: number[];
+  activeTopicId: number | null;
+  pinnedIds: number[];
+  lockedIds: number[];
+  topicsById: Map<number, TopicNode>;
+  knowledgeVisible: boolean;
+  onToggleKnowledge: () => void;
+  onSelectTopic: (id: number) => void;
+  onCloseTab: (id: number) => void;
+  onTogglePin: (id: number) => void;
+  onToggleLock: (id: number) => void;
+  onOutlineChange: (items: OutlineEntry[]) => void;
+  jumpToPosRef: React.MutableRefObject<((pos: number) => void) | null>;
+  onOverlayOpenChange?: (open: boolean) => void;
+  initialAppState: Record<string, string>;
+  onPersistState: (patch: Record<string, string>) => void;
+  registerFlush: (fn: () => Promise<void>) => () => void;
+}
+
+export const NoteEditorView: React.FC<Props> = ({
+  openTabIds,
+  activeTopicId,
+  pinnedIds,
+  lockedIds,
+  topicsById,
+  knowledgeVisible,
+  onToggleKnowledge,
+  onSelectTopic,
+  onCloseTab,
+  onTogglePin,
+  onToggleLock,
+  onOutlineChange,
+  jumpToPosRef,
+  onOverlayOpenChange,
+  initialAppState,
+  onPersistState,
+  registerFlush,
+}) => {
+  const [section, setSection] = useState<SectionType>(() => {
+    const saved = initialAppState["active_note_section"] as SectionType | undefined;
+    return saved && ["NOTES", "QUESTIONS", "RESOURCES", "SUB TOPICS"].includes(saved)
+      ? saved
+      : "NOTES";
+  });
+  const [saveStatus, setSaveStatus] = useState("Saved");
+  const [wordCount, setWordCount] = useState(0);
+  const [showFind, setShowFind] = useState(false);
+  const [findText, setFindText] = useState("");
+  const [replaceText, setReplaceText] = useState("");
+  const [showMarkdownModal, setShowMarkdownModal] = useState(false);
+  const [markdownDraft, setMarkdownDraft] = useState("");
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuEntry[] } | null>(
+    null,
+  );
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const saveTimerRef = useRef<number | null>(null);
+  const suppressSaveRef = useRef<boolean>(false);
+  const isNoteLoadedRef = useRef<boolean>(false);
+  const activeKeyRef = useRef<string>("");
+  const activeTopicIdRef = useRef<number | null>(activeTopicId);
+  const sectionRef = useRef<SectionType>(section);
+  activeTopicIdRef.current = activeTopicId;
+  sectionRef.current = section;
+
+  const pendingDirtyRef = useRef<{
+    topicId: number;
+    section: SectionType;
+    html: string;
+  } | null>(null);
+
+  useEffect(() => {
+    onPersistState({ active_note_section: section });
+  }, [section, onPersistState]);
+
+  const activeTopic = activeTopicId ? topicsById.get(activeTopicId) ?? null : null;
+  const isLocked = activeTopicId ? lockedIds.includes(activeTopicId) : false;
+
+  useEffect(() => {
+    onOverlayOpenChange?.(showMarkdownModal);
+  }, [showMarkdownModal, onOverlayOpenChange]);
+
+  const extractOutline = useCallback(
+    (doc: any) => {
+      const entries: OutlineEntry[] = [];
+      let pos = 0;
+      doc?.descendants?.((node: any, nodePos: number) => {
+        if (node.type?.name === "heading") {
+          const lvl = node.attrs?.level ?? 1;
+          const text = node.textContent?.trim();
+          if (text) entries.push({ badge: `H${lvl}`, text, pos: nodePos + 1 });
+        } else if (node.type?.name === "mathBlock") {
+          const tex = String(node.attrs?.tex ?? "").trim().slice(0, 42);
+          if (tex) entries.push({ badge: "$$", text: tex, pos: nodePos });
+        }
+        pos = nodePos;
+      });
+      void pos;
+      onOutlineChange(entries);
+    },
+    [onOutlineChange],
+  );
+
+  const persistEditor = useCallback(
+    async (topicId: number, sec: SectionType, html: string, packNow = false) => {
+      pendingDirtyRef.current = null;
+      try {
+        await api.saveNote(topicId, sec, html, packNow);
+        if (activeKeyRef.current === `${topicId}:${sec}`) {
+          setSaveStatus("Saved");
+        }
+      } catch (err) {
+        console.error("Failed to save note:", err);
+        setSaveStatus("Error saving");
+      }
+    },
+    [],
+  );
+
+  const flushPendingSave = useCallback(async () => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const p = pendingDirtyRef.current;
+    if (p) {
+      await persistEditor(p.topicId, p.section, p.html, true);
+    } else {
+      await api.flushVault().catch(() => {});
+    }
+  }, [persistEditor]);
+
+  useEffect(() => {
+    return registerFlush(flushPendingSave);
+  }, [registerFlush, flushPendingSave]);
+
+  useEffect(() => {
+    const onBlur = () => {
+      flushPendingSave();
+    };
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      flushPendingSave();
+    };
+  }, [flushPendingSave]);
+
+  const editor = useEditor({
+    extensions: [
+      StarterKit.configure({
+        heading: { levels: [1, 2, 3, 4, 5, 6] },
+        codeBlock: { HTMLAttributes: { class: "folium-codeblock" } },
+        horizontalRule: false,
+      }),
+      FoliumHorizontalRule,
+      Underline,
+      Link.configure({
+        openOnClick: false,
+        autolink: true,
+        HTMLAttributes: { rel: "noopener noreferrer" },
+      }),
+      FoliumImage,
+      Placeholder.configure({
+        placeholder: "Start writing, or paste Markdown / ChatGPT / Gemini notes directly...",
+      }),
+      TaskList,
+      TaskItem.configure({ nested: true }),
+      Table.configure({ resizable: true }),
+      TableRow,
+      AlignableTableHeader,
+      AlignableTableCell,
+      MathInline,
+      MathBlock,
+    ],
+    editorProps: {
+      attributes: {
+        class: "folium-editor",
+      },
+      clipboardTextSerializer: (slice) => sliceToMarkdown(slice),
+      handlePaste: (_view, event) => {
+        if (!editor || !editor.isEditable) return false;
+        const htmlClip = event.clipboardData?.getData("text/html") ?? "";
+        const plainClip = event.clipboardData?.getData("text/plain") ?? "";
+
+        // 1. Collect all external pasted image files/blobs (screenshots, explorer files, browser images)
+        const imageFiles: File[] = [];
+        if (event.clipboardData?.items) {
+          for (const item of Array.from(event.clipboardData.items)) {
+            if (item.kind === "file" && item.type.startsWith("image/")) {
+              const f = item.getAsFile();
+              if (f) imageFiles.push(f);
+            }
+          }
+        }
+        if (imageFiles.length === 0 && event.clipboardData?.files) {
+          for (const f of Array.from(event.clipboardData.files)) {
+            if (f.type.startsWith("image/")) imageFiles.push(f);
+          }
+        }
+
+        // Handle pure image(s) paste (1 or multiple images at once)
+        if (
+          imageFiles.length > 0 &&
+          (!plainClip.trim() || !looksLikeMarkdownOrMath(plainClip))
+        ) {
+          event.preventDefault();
+          const tId = activeTopicIdRef.current;
+          Promise.all(
+            imageFiles.map(async (file) => {
+              const { base64, ext } = await blobToBase64(file);
+              const stored = await api.saveUploadedImageBytes(base64, ext, tId ?? undefined);
+              return {
+                type: "image",
+                attrs: {
+                  src: api.toAssetUrl(stored),
+                  alt: file.name || "image",
+                  "data-local-path": stored,
+                },
+              };
+            }),
+          )
+            .then((nodes) => {
+              if (nodes.length > 0) {
+                editor.chain().focus().insertContent(nodes).run();
+              }
+            })
+            .catch((err) => console.error("Image paste failed:", err));
+          return true;
+        }
+
+        // 2. Smart Markdown/LaTeX conversion (including multiple images with dimensions)
+        if (plainClip && looksLikeMarkdownOrMath(plainClip)) {
+          event.preventDefault();
+          const parsedHtml = markdownAndLatexToHtml(plainClip, resolvePasteImage);
+          editor.chain().focus().insertContent(parsedHtml).run();
+          return true;
+        }
+
+        // 3. Rich HTML containing embedded data:image/* or local file:/// images (supports multiple)
+        if (htmlClip && /<img\b/i.test(htmlClip)) {
+          event.preventDefault();
+          const tId = activeTopicIdRef.current;
+          hydrateClipboardHtmlImages(htmlClip, tId)
+            .then((processedHtml) => {
+              editor.chain().focus().insertContent(processedHtml).run();
+            })
+            .catch((err) => console.error("HTML image paste failed:", err));
+          return true;
+        }
+
+        return false;
+      },
+    },
+    onUpdate: ({ editor: ed, transaction }) => {
+      if (
+        suppressSaveRef.current ||
+        !isNoteLoadedRef.current ||
+        !transaction.docChanged ||
+        !activeTopicIdRef.current
+      ) {
+        return;
+      }
+      const tId = activeTopicIdRef.current;
+      const sec = sectionRef.current;
+      const html = ed.getHTML();
+      const plain = ed.getText();
+      const wc = plain.trim() ? plain.trim().split(/\s+/).length : 0;
+      setWordCount(wc);
+      extractOutline(ed.state.doc);
+      setSaveStatus("Typing...");
+
+      pendingDirtyRef.current = { topicId: tId, section: sec, html };
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => {
+        persistEditor(tId, sec, html);
+      }, 450);
+    },
+  });
+
+  useEffect(() => {
+    if (!editor) return;
+    editor.setEditable(!isLocked);
+  }, [editor, isLocked]);
+
+  useEffect(() => {
+    if (!editor) return;
+    jumpToPosRef.current = (pos: number) => {
+      try {
+        editor.chain().focus().setTextSelection(Math.min(pos, editor.state.doc.content.size)).run();
+        const domInfo = editor.view.domAtPos(Math.min(pos, editor.state.doc.content.size));
+        const el =
+          domInfo.node instanceof HTMLElement ? domInfo.node : domInfo.node.parentElement;
+        el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      } catch {
+        // Ignore out-of-range jumps
+      }
+    };
+    return () => {
+      jumpToPosRef.current = null;
+    };
+  }, [editor, jumpToPosRef]);
+
+  useEffect(() => {
+    if (!editor || activeTopicId === null) {
+      isNoteLoadedRef.current = false;
+      onOutlineChange([]);
+      return;
+    }
+    const key = `${activeTopicId}:${section}`;
+    activeKeyRef.current = key;
+    isNoteLoadedRef.current = false;
+    setSaveStatus("Loading...");
+
+    flushPendingSave().then(() => {
+      api
+        .getNote(activeTopicId, section)
+        .then((loaded) => {
+          if (activeKeyRef.current !== key) return;
+          suppressSaveRef.current = true;
+          const raw = loaded?.content ?? "";
+          const contentToLoad =
+            raw && !raw.trim().startsWith("<") && looksLikeMarkdownOrMath(raw)
+              ? markdownAndLatexToHtml(raw, resolvePasteImage)
+              : hydrateHtmlImages(raw) || "<p></p>";
+          editor.commands.setContent(contentToLoad, false);
+          suppressSaveRef.current = false;
+          isNoteLoadedRef.current = true;
+
+          const plain = editor.getText();
+          const wc = plain.trim() ? plain.trim().split(/\s+/).length : 0;
+          setWordCount(wc);
+          extractOutline(editor.state.doc);
+          setSaveStatus("Saved");
+        })
+        .catch((err) => {
+          console.error("Failed to load note:", err);
+          setSaveStatus("Error loading");
+        });
+    });
+  }, [activeTopicId, section, editor, extractOutline, onOutlineChange, flushPendingSave]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
+        if (!activeTopicId) return;
+        e.preventDefault();
+        setShowFind(true);
+        window.setTimeout(() => {
+          const inp = document.getElementById("note-find-input") as HTMLInputElement | null;
+          inp?.focus();
+          inp?.select();
+        }, 30);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        if (!activeTopicId || !editor) return;
+        e.preventDefault();
+        persistEditor(activeTopicId, section, editor.getHTML(), true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeTopicId, editor, section, persistEditor]);
+
+  const breadcrumbNodes = useMemo(() => {
+    const parts: TopicNode[] = [];
+    let curr: TopicNode | undefined = activeTopic ?? undefined;
+    const seen = new Set<number>();
+    while (curr && !seen.has(curr.id)) {
+      seen.add(curr.id);
+      parts.unshift(curr);
+      curr = curr.parent_id !== null ? topicsById.get(curr.parent_id) : undefined;
+    }
+    return parts;
+  }, [activeTopic, topicsById]);
+
+  const handlePasteFromClipboard = async () => {
+    if (!editor || !editor.isEditable) return;
+    try {
+      if (navigator.clipboard.read) {
+        const clipItems = await navigator.clipboard.read();
+        const imgBlobs: Blob[] = [];
+        let htmlContent = "";
+        let plainContent = "";
+
+        for (const item of clipItems) {
+          const imgType = item.types.find((t) => t.startsWith("image/"));
+          if (imgType) {
+            imgBlobs.push(await item.getType(imgType));
+          }
+          if (!htmlContent && item.types.includes("text/html")) {
+            htmlContent = await (await item.getType("text/html")).text();
+          }
+          if (!plainContent && item.types.includes("text/plain")) {
+            plainContent = await (await item.getType("text/plain")).text();
+          }
+        }
+
+        if (imgBlobs.length > 0 && (!plainContent.trim() || !looksLikeMarkdownOrMath(plainContent))) {
+          const tId = activeTopicIdRef.current;
+          const nodes = await Promise.all(
+            imgBlobs.map(async (blob) => {
+              const { base64, ext } = await blobToBase64(blob);
+              const stored = await api.saveUploadedImageBytes(base64, ext, tId ?? undefined);
+              return {
+                type: "image",
+                attrs: {
+                  src: api.toAssetUrl(stored),
+                  alt: "image",
+                  "data-local-path": stored,
+                },
+              };
+            }),
+          );
+          if (nodes.length > 0) {
+            editor.chain().focus().insertContent(nodes).run();
+            return;
+          }
+        }
+
+        if (plainContent && looksLikeMarkdownOrMath(plainContent)) {
+          editor.chain().focus().insertContent(markdownAndLatexToHtml(plainContent, resolvePasteImage)).run();
+          return;
+        }
+
+        if (htmlContent && /<img\b/i.test(htmlContent)) {
+          const processed = await hydrateClipboardHtmlImages(htmlContent, activeTopicIdRef.current);
+          editor.chain().focus().insertContent(processed).run();
+          return;
+        }
+
+        if (plainContent) {
+          editor.chain().focus().insertContent(markdownAndLatexToHtml(plainContent, resolvePasteImage)).run();
+          return;
+        }
+      }
+    } catch {
+      // Fallback to readText below
+    }
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (clip) {
+        editor.chain().focus().insertContent(markdownAndLatexToHtml(clip, resolvePasteImage)).run();
+        return;
+      }
+    } catch {
+      // Clipboard API might require prompt fallback
+    }
+    setMarkdownDraft("");
+    setShowMarkdownModal(true);
+  };
+
+  const handleInsertMath = (displayMode: boolean) => {
+    if (!editor || !editor.isEditable) return;
+    openDarkPrompt(
+      displayMode ? "Insert Display LaTeX Block" : "Insert Inline LaTeX",
+      "",
+      displayMode,
+      (tex) => {
+        if (!tex.trim()) return;
+        if (displayMode) {
+          editor
+            .chain()
+            .focus()
+            .insertContent({ type: "mathBlock", attrs: { tex: tex.trim() } })
+            .run();
+        } else {
+          editor
+            .chain()
+            .focus()
+            .insertContent({ type: "mathInline", attrs: { tex: tex.trim() } })
+            .run();
+        }
+      },
+      displayMode ? "\\frac{1}{N}\\sum_{i=1}^N x_i" : "q_0 \\xrightarrow{\\text{plural}} q_1",
+    );
+  };
+
+  const handleInsertImage = async () => {
+    if (!editor || !editor.isEditable) return;
+    const path = await api.pickImageFile();
+    if (!path) return;
+    const storedPath = await api.saveUploadedImage(path, activeTopicIdRef.current ?? undefined);
+    const assetUrl = api.toAssetUrl(storedPath);
+    editor
+      .chain()
+      .focus()
+      .insertContent({
+        type: "image",
+        attrs: {
+          src: assetUrl,
+          alt: "image",
+          "data-local-path": storedPath,
+        },
+      })
+      .run();
+  };
+
+  const handleInsertLink = () => {
+    if (!editor || !editor.isEditable) return;
+    const prev = editor.getAttributes("link").href ?? "";
+    openDarkPrompt(
+      "Insert Link URL",
+      prev || "https://",
+      false,
+      (url) => {
+        if (url.trim() === "") {
+          editor.chain().focus().unsetLink().run();
+        } else {
+          editor.chain().focus().setLink({ href: url.trim() }).run();
+        }
+      },
+      "https://example.com",
+    );
+  };
+
+  const handleToggleCodeBlock = () => {
+    if (!editor || !editor.isEditable) return;
+    if (editor.isActive("codeBlock")) {
+      editor.chain().focus().toggleCodeBlock().run();
+      return;
+    }
+    openDarkPrompt(
+      "Code Block Language (optional)",
+      "",
+      false,
+      (lang) => {
+        editor.chain().focus().setCodeBlock({ language: lang.trim() }).run();
+      },
+      "python, rust, sql...",
+    );
+  };
+
+  useEffect(() => {
+    if (!showExportMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setShowExportMenu(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowExportMenu(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [showExportMenu]);
+
+  const handleExportMarkdown = async (targetTopicId: number) => {
+    await flushPendingSave();
+    const topic = topicsById.get(targetTopicId);
+    const title = topic?.name ?? "note";
+    const defaultName = `${title.replace(/[<>:"/\\|?*]/g, "_")}_${section.toLowerCase()}.md`;
+    const dest = await api.pickSavePath(defaultName, "Markdown", ["md"]);
+    if (!dest) return;
+
+    const jsonDoc = editor?.getJSON();
+    if (targetTopicId !== activeTopicId || !jsonDoc) {
+      const otherNote = await api.getNote(targetTopicId, section);
+      const html = otherNote?.content ?? "";
+      await api.exportTextFile(dest, `# ${title}\n\n${html}`, []);
+      setSaveStatus("Exported MD");
+      return;
+    }
+    const markdown = tiptapJsonToMarkdown(jsonDoc);
+    await api.exportTextFile(dest, `# ${title}\n\n${markdown}`, []);
+    setSaveStatus("Exported MD");
+  };
+
+  const handleExportFolium = async (targetTopicId: number) => {
+    await flushPendingSave();
+    const topic = topicsById.get(targetTopicId);
+    const title = topic?.name ?? "note";
+    const defaultName = `${title.replace(/[<>:"/\\|?*]/g, "_")}.folium`;
+    const dest = await api.pickSavePath(defaultName, "Folium Note Package", ["folium"]);
+    if (!dest) return;
+    await api.exportFoliumPackage(targetTopicId, dest);
+    setSaveStatus("Exported .folium");
+  };
+
+  const handleExportHtml = async (targetTopicId: number) => {
+    const topic = topicsById.get(targetTopicId);
+    const title = topic?.name ?? "note";
+    const defaultName = `${title.replace(/[<>:"/\\|?*]/g, "_")}_${section.toLowerCase()}.html`;
+    const dest = await api.pickSavePath(defaultName, "HTML", ["html"]);
+    if (!dest) return;
+    const body =
+      targetTopicId === activeTopicId && editor
+        ? editor.getHTML()
+        : (await api.getNote(targetTopicId, section))?.content ?? "";
+    const fullHtml = `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>${title}</title>
+<style>
+  body { background:#121212; color:#fff; font-family:Inter,Segoe UI,sans-serif; max-width:860px; margin:40px auto; padding:0 24px; line-height:1.65; }
+  code { background:#242424; color:#b48ead; padding:2px 5px; border-radius:4px; }
+  pre { background:#181818; padding:12px 14px; border-radius:8px; overflow:auto; }
+  blockquote { border-left:3px solid #b48ead; margin:12px 0; padding:6px 14px; background:#1a1820; }
+  table { border-collapse:collapse; width:100%; }
+  th, td { border:1px solid #4d305a; padding:8px; }
+  th { background:#2d2036; }
+</style>
+</head>
+<body>
+<h1>${title}</h1>
+${body}
+</body>
+</html>`;
+    await api.exportTextFile(dest, fullHtml, []);
+    setSaveStatus("Exported HTML");
+  };
+
+  const findNextInEditor = () => {
+    if (!editor || !findText) return;
+    const needle = findText.toLowerCase();
+    const doc = editor.state.doc;
+    const fromPos = editor.state.selection.to;
+    let matchFrom: number | null = null;
+    let matchTo: number | null = null;
+    let firstFrom: number | null = null;
+    let firstTo: number | null = null;
+
+    doc.descendants((node, pos) => {
+      if (matchFrom !== null) return false;
+      if (node.isText && node.text) {
+        const lower = node.text.toLowerCase();
+        const firstIdx = lower.indexOf(needle);
+        if (firstIdx !== -1 && firstFrom === null) {
+          firstFrom = pos + firstIdx;
+          firstTo = pos + firstIdx + findText.length;
+        }
+        const localStart = Math.max(0, fromPos - pos);
+        if (localStart < lower.length) {
+          const idx = lower.indexOf(needle, localStart);
+          if (idx !== -1) {
+            matchFrom = pos + idx;
+            matchTo = pos + idx + findText.length;
+            return false;
+          }
+        }
+      }
+      return true;
+    });
+
+    const f = matchFrom ?? firstFrom;
+    const t = matchTo ?? firstTo;
+    if (f !== null && t !== null) {
+      editor.chain().focus().setTextSelection({ from: f, to: t }).run();
+    }
+  };
+
+  const replaceCurrentInEditor = () => {
+    if (!editor || !findText) return;
+    const { from, to } = editor.state.selection;
+    const sel = editor.state.doc.textBetween(from, to);
+    if (sel.toLowerCase() === findText.toLowerCase()) {
+      editor.chain().focus().insertContentAt({ from, to }, replaceText).run();
+    } else {
+      findNextInEditor();
+    }
+  };
+
+  const replaceAllInEditor = () => {
+    if (!editor || !findText) return;
+    const needle = findText.toLowerCase();
+    const ranges: { from: number; to: number }[] = [];
+    editor.state.doc.descendants((node, pos) => {
+      if (node.isText && node.text) {
+        const lower = node.text.toLowerCase();
+        let idx = lower.indexOf(needle);
+        while (idx !== -1) {
+          ranges.push({ from: pos + idx, to: pos + idx + findText.length });
+          idx = lower.indexOf(needle, idx + findText.length);
+        }
+      }
+    });
+    if (ranges.length === 0) return;
+    const tr = editor.state.tr;
+    for (let i = ranges.length - 1; i >= 0; i--) {
+      tr.insertText(replaceText, ranges[i].from, ranges[i].to);
+    }
+    editor.view.dispatch(tr);
+  };
+
+  const handleCanvasEmptySpaceMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || e.shiftKey || !editor || !editor.isEditable) return;
+    // Ignore clicks on the vertical scrollbar
+    const containerRect = e.currentTarget.getBoundingClientRect();
+    if (e.clientX > containerRect.left + e.currentTarget.clientWidth) return;
+
+    const lastChild = editor.view.dom.lastElementChild;
+    if (!lastChild) return;
+    const lastRect = lastChild.getBoundingClientRect();
+    if (e.clientY <= lastRect.bottom) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    const lastNode = editor.state.doc.lastChild;
+    if (!lastNode || lastNode.type.name !== "paragraph") {
+      editor
+        .chain()
+        .focus()
+        .command(({ tr, state }) => {
+          const pType = state.schema.nodes.paragraph;
+          if (!pType) return false;
+          const endPos = state.doc.content.size;
+          tr.insert(endPos, pType.create());
+          tr.setSelection(TextSelection.create(tr.doc, endPos + 1));
+          return true;
+        })
+        .run();
+    } else {
+      editor.chain().focus("end").run();
+    }
+  };
+
+  const inTable = Boolean(editor?.isActive("table"));
+
+  const openTabContextMenu = (e: React.MouseEvent, id: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const pinned = pinnedIds.includes(id);
+    const locked = lockedIds.includes(id);
+    const items: ContextMenuEntry[] = [
+      {
+        key: "pin",
+        label: pinned ? "Unpin Tab" : "Pin Tab",
+        icon: <Pin size={13} />,
+        onClick: () => onTogglePin(id),
+      },
+      {
+        key: "lock",
+        label: locked ? "Unlock Editing" : "Lock Note",
+        icon: locked ? <Unlock size={13} /> : <Lock size={13} />,
+        onClick: () => onToggleLock(id),
+      },
+      { type: "divider", key: "d1" },
+      {
+        key: "export-md",
+        label: "Export Markdown (.md)",
+        icon: <FileOutput size={13} />,
+        onClick: () => handleExportMarkdown(id),
+      },
+      {
+        key: "export-folium",
+        label: "Export Folium Package (.folium)",
+        icon: <Package size={13} />,
+        onClick: () => handleExportFolium(id),
+      },
+      {
+        key: "export-html",
+        label: "Export HTML (.html)",
+        icon: <FileText size={13} />,
+        onClick: () => handleExportHtml(id),
+      },
+      { type: "divider", key: "d2" },
+      {
+        key: "close",
+        label: "Close Tab",
+        icon: <X size={13} />,
+        disabled: pinned,
+        onClick: () => onCloseTab(id),
+      },
+      {
+        key: "close-others",
+        label: "Close Other Tabs",
+        icon: <X size={13} />,
+        disabled: openTabIds.filter((x) => x !== id && !pinnedIds.includes(x)).length === 0,
+        onClick: () => {
+          openTabIds
+            .filter((x) => x !== id && !pinnedIds.includes(x))
+            .forEach((x) => onCloseTab(x));
+          onSelectTopic(id);
+        },
+      },
+    ];
+    setCtxMenu({ x: e.clientX, y: e.clientY, items });
+  };
+
+  const openCanvasContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!editor) return;
+    const hasSel = !editor.state.selection.empty;
+    const selText = hasSel
+      ? sliceToMarkdown(
+          editor.state.doc.slice(editor.state.selection.from, editor.state.selection.to),
+        )
+      : "";
+    const editable = editor.isEditable;
+    const insideTable = editor.isActive("table");
+    const onHr = editor.isActive("horizontalRule");
+    const onImage = editor.isActive("image");
+    const imgAttrs = onImage ? editor.getAttributes("image") : null;
+
+    const items: ContextMenuEntry[] = [
+      {
+        key: "cut",
+        label: "Cut",
+        icon: <Scissors size={13} />,
+        shortcut: "Ctrl+X",
+        disabled: !hasSel || !editable,
+        onClick: async () => {
+          await navigator.clipboard.writeText(selText).catch(() => {});
+          editor.chain().focus().deleteSelection().run();
+        },
+      },
+      {
+        key: "copy",
+        label: "Copy",
+        icon: <Copy size={13} />,
+        shortcut: "Ctrl+C",
+        disabled: !hasSel,
+        onClick: async () => {
+          await navigator.clipboard.writeText(selText).catch(() => {});
+        },
+      },
+      {
+        key: "paste",
+        label: "Paste",
+        icon: <ClipboardPaste size={13} />,
+        shortcut: "Ctrl+V",
+        disabled: !editable,
+        onClick: () => handlePasteFromClipboard(),
+      },
+      {
+        key: "paste-md",
+        label: "Paste Markdown / ChatGPT / Gemini...",
+        icon: <Sparkles size={13} />,
+        disabled: !editable,
+        onClick: () => {
+          setMarkdownDraft("");
+          setShowMarkdownModal(true);
+        },
+      },
+      { type: "divider", key: "d-ins" },
+      {
+        key: "math-inline",
+        label: "Insert Inline Math ($...$)",
+        icon: <span style={{ fontSize: 11, fontWeight: 700 }}>$</span>,
+        disabled: !editable,
+        onClick: () => handleInsertMath(false),
+      },
+      {
+        key: "math-block",
+        label: "Insert Display Equation ($$)",
+        icon: <Sigma size={13} />,
+        disabled: !editable,
+        onClick: () => handleInsertMath(true),
+      },
+      {
+        key: "code-block",
+        label: "Insert Code Block",
+        icon: <FileCode2 size={13} />,
+        disabled: !editable,
+        onClick: () => handleToggleCodeBlock(),
+      },
+      {
+        key: "table",
+        label: "Insert 3×3 Table",
+        icon: <TableIcon size={13} />,
+        disabled: !editable,
+        onClick: () =>
+          editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
+      },
+    ];
+
+    if (onImage) {
+      items.push(
+        { type: "divider", key: "d-img" },
+        {
+          key: "copy-img",
+          label: "Copy Image",
+          icon: <Copy size={13} />,
+          onClick: () => copyImageToClipboard(String(imgAttrs?.src ?? ""), selText),
+        },
+      );
+      if (editable && imgAttrs?.width) {
+        items.push({
+          key: "reset-img-size",
+          label: "Reset Image Size",
+          icon: <ImageIcon size={13} />,
+          onClick: () => editor.chain().focus().updateAttributes("image", { width: null }).run(),
+        });
+      }
+      if (editable) {
+        items.push({
+          key: "del-img",
+          label: "Delete Image",
+          icon: <Trash2 size={13} />,
+          shortcut: "Del",
+          danger: true,
+          onClick: () => editor.chain().focus().deleteSelection().run(),
+        });
+      }
+    }
+
+    if (insideTable && editable) {
+      items.push(
+        { type: "divider", key: "d-tbl" },
+        {
+          key: "add-row-after",
+          label: "Table: Add Row Below",
+          icon: <Rows size={13} />,
+          onClick: () => editor.chain().focus().addRowAfter().run(),
+        },
+        {
+          key: "add-col-after",
+          label: "Table: Add Column Right",
+          icon: <Columns size={13} />,
+          onClick: () => editor.chain().focus().addColumnAfter().run(),
+        },
+        {
+          key: "del-row",
+          label: "Table: Delete Row",
+          icon: <Minus size={13} />,
+          onClick: () => editor.chain().focus().deleteRow().run(),
+        },
+        {
+          key: "del-col",
+          label: "Table: Delete Column",
+          icon: <Minus size={13} />,
+          onClick: () => editor.chain().focus().deleteColumn().run(),
+        },
+        {
+          key: "del-tbl",
+          label: "Table: Delete Table",
+          icon: <Trash2 size={13} />,
+          danger: true,
+          onClick: () => editor.chain().focus().deleteTable().run(),
+        },
+      );
+    }
+
+    if (onHr && editable) {
+      items.push(
+        { type: "divider", key: "d-hr" },
+        {
+          key: "del-hr",
+          label: "Delete Horizontal Divider",
+          icon: <Trash2 size={13} />,
+          shortcut: "Del",
+          danger: true,
+          onClick: () => editor.chain().focus().deleteSelection().run(),
+        },
+      );
+    }
+
+    items.push(
+      { type: "divider", key: "d-find" },
+      {
+        key: "find",
+        label: "Find & Replace",
+        icon: <Search size={13} />,
+        shortcut: "Ctrl+F",
+        onClick: () => {
+          setShowFind(true);
+          window.setTimeout(() => {
+            const inp = document.getElementById("note-find-input") as HTMLInputElement | null;
+            inp?.focus();
+            inp?.select();
+          }, 30);
+        },
+      },
+    );
+
+    setCtxMenu({ x: e.clientX, y: e.clientY, items });
+  };
+
+  return (
+    <div
+      style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", backgroundColor: "#121212" }}
+    >
+      {/* Breadcrumb Bar (matching EditorTabs top bar) */}
+      <div
+        style={{
+          padding: "10px 15px 8px 15px",
+          backgroundColor: "#121212",
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+          fontSize: 12.5,
+          color: "#888888",
+          flexShrink: 0,
+          overflow: "hidden",
+        }}
+      >
+        <span style={{ color: "#666666" }}>Home</span>
+        {breadcrumbNodes.map((node, idx) => (
+          <React.Fragment key={node.id}>
+            <span style={{ color: "#555555" }}>/</span>
+            <button
+              onClick={() => onSelectTopic(node.id)}
+              style={{
+                border: "none",
+                background: "transparent",
+                padding: 0,
+                cursor: "pointer",
+                fontSize: 12.5,
+                color: idx === breadcrumbNodes.length - 1 ? "#FFFFFF" : "#999999",
+                fontWeight: idx === breadcrumbNodes.length - 1 ? 600 : 400,
+                whiteSpace: "nowrap",
+              }}
+            >
+              {node.name}
+            </button>
+          </React.Fragment>
+        ))}
+        {isLocked && (
+          <span
+            style={{
+              marginLeft: 8,
+              fontSize: 10,
+              backgroundColor: "#332b1a",
+              color: "#ebcb8b",
+              padding: "2px 6px",
+              borderRadius: 4,
+              fontWeight: 600,
+            }}
+          >
+            LOCKED
+          </span>
+        )}
+      </div>
+
+      {/* Multi-Tab Bar (VS Code style matching EditorTabs) */}
+      <div
+        style={{
+          height: 36,
+          backgroundColor: "#121212",
+          display: "flex",
+          alignItems: "center",
+          overflowX: "auto",
+          padding: 0,
+          flexShrink: 0,
+        }}
+      >
+        {openTabIds.map((id) => {
+          const t = topicsById.get(id);
+          if (!t) return null;
+          const active = id === activeTopicId;
+          const pinned = pinnedIds.includes(id);
+          const locked = lockedIds.includes(id);
+          return (
+            <div
+              key={id}
+              onClick={() => onSelectTopic(id)}
+              onContextMenu={(e) => openTabContextMenu(e, id)}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                height: 36,
+                padding: "0 8px 0 12px",
+                backgroundColor: active ? "#2D2036" : "#121212",
+                borderRight: "1px solid #2a2a2a",
+                color: active ? "#B48EAD" : "#FFFFFF",
+                cursor: "pointer",
+                fontSize: 13,
+                fontWeight: active ? 600 : 400,
+                minWidth: 100,
+                maxWidth: 200,
+                flexShrink: 0,
+                position: "relative",
+              }}
+            >
+              {pinned && <Pin size={11} style={{ color: "#b48ead", flexShrink: 0 }} />}
+              {locked && <Lock size={11} style={{ color: "#ebcb8b", flexShrink: 0 }} />}
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {t.name}
+              </span>
+              {!pinned && (
+                <button
+                  className="icon-hover-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCloseTab(id);
+                  }}
+                  style={{
+                    width: 18,
+                    height: 18,
+                    border: "none",
+                    background: "transparent",
+                    color: "#777777",
+                    cursor: "pointer",
+                    padding: 0,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {!activeTopic ? (
+        <div
+          style={{
+            flex: 1,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            color: "#666666",
+            gap: 10,
+            padding: 32,
+            textAlign: "center",
+          }}
+        >
+          <Sparkles size={32} style={{ color: "#4d305a" }} />
+          <div style={{ fontSize: 16, fontWeight: 600, color: "#cccccc" }}>
+            Select or create a topic in Explorer
+          </div>
+          <div style={{ fontSize: 12.5, color: "#777777", maxWidth: 420 }}>
+            Paste ChatGPT or Gemini study notes directly — LaTeX equations, code blocks,
+            headings, tables, and task checklists render cleanly offline.
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Single Compact Formatting Toolbar (matching original editor.py) */}
+          <div
+            style={{
+              padding: "10px 10px 10px 58px",
+              backgroundColor: "#121212",
+              display: "flex",
+              alignItems: "center",
+              gap: 4,
+              flexWrap: "wrap",
+              flexShrink: 0,
+            }}
+          >
+            {([1, 2, 3, 4, 5, 6] as const).map((lvl) => (
+              <ToolBtn
+                key={lvl}
+                title={`Heading ${lvl}`}
+                active={Boolean(editor?.isActive("heading", { level: lvl }))}
+                onClick={() => editor?.chain().focus().toggleHeading({ level: lvl }).run()}
+              >
+                <span style={{ fontSize: 11, fontWeight: 700 }}>H{lvl}</span>
+              </ToolBtn>
+            ))}
+
+            <Divider />
+
+            <ToolBtn
+              title="Bold (Ctrl+B)"
+              active={Boolean(editor?.isActive("bold"))}
+              onClick={() => editor?.chain().focus().toggleBold().run()}
+            >
+              <Bold size={14} />
+            </ToolBtn>
+            <ToolBtn
+              title="Italic (Ctrl+I)"
+              active={Boolean(editor?.isActive("italic"))}
+              onClick={() => editor?.chain().focus().toggleItalic().run()}
+            >
+              <Italic size={14} />
+            </ToolBtn>
+            <ToolBtn
+              title="Underline (Ctrl+U)"
+              active={Boolean(editor?.isActive("underline"))}
+              onClick={() => editor?.chain().focus().toggleUnderline().run()}
+            >
+              <UnderlineIcon size={14} />
+            </ToolBtn>
+            <ToolBtn
+              title="Strikethrough"
+              active={Boolean(editor?.isActive("strike"))}
+              onClick={() => editor?.chain().focus().toggleStrike().run()}
+            >
+              <Strikethrough size={14} />
+            </ToolBtn>
+            <ToolBtn
+              title="Inline Code"
+              active={Boolean(editor?.isActive("code"))}
+              onClick={() => editor?.chain().focus().toggleCode().run()}
+            >
+              <Code size={14} />
+            </ToolBtn>
+            <ToolBtn
+              title="Fenced Code Block"
+              active={Boolean(editor?.isActive("codeBlock"))}
+              onClick={handleToggleCodeBlock}
+            >
+              <FileCode2 size={14} />
+            </ToolBtn>
+
+            <Divider />
+
+            <ToolBtn
+              title="Bullet List"
+              active={Boolean(editor?.isActive("bulletList"))}
+              onClick={() => editor?.chain().focus().toggleBulletList().run()}
+            >
+              <List size={14} />
+            </ToolBtn>
+            <ToolBtn
+              title="Ordered List"
+              active={Boolean(editor?.isActive("orderedList"))}
+              onClick={() => editor?.chain().focus().toggleOrderedList().run()}
+            >
+              <ListOrdered size={14} />
+            </ToolBtn>
+            <ToolBtn
+              title="Task List (- [ ])"
+              active={Boolean(editor?.isActive("taskList"))}
+              onClick={() => editor?.chain().focus().toggleTaskList().run()}
+            >
+              <CheckSquare size={14} />
+            </ToolBtn>
+            <ToolBtn
+              title="Blockquote (>)"
+              active={Boolean(editor?.isActive("blockquote"))}
+              onClick={() => editor?.chain().focus().toggleBlockquote().run()}
+            >
+              <Quote size={14} />
+            </ToolBtn>
+            <ToolBtn
+              title="Horizontal Divider (---)"
+              active={false}
+              onClick={() => editor?.chain().focus().setHorizontalRule().run()}
+            >
+              <Minus size={14} />
+            </ToolBtn>
+
+            <Divider />
+
+            <ToolBtn
+              title="Insert Inline LaTeX Math ($...$)"
+              active={false}
+              onClick={() => handleInsertMath(false)}
+            >
+              <span style={{ fontSize: 11.5, fontWeight: 700 }}>$x$</span>
+            </ToolBtn>
+            <ToolBtn
+              title="Insert Display Math Block ($$...$$)"
+              active={false}
+              onClick={() => handleInsertMath(true)}
+            >
+              <Sigma size={14} />
+            </ToolBtn>
+            <ToolBtn
+              title="Insert Table"
+              active={inTable}
+              onClick={() =>
+                editor?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
+              }
+            >
+              <TableIcon size={14} />
+            </ToolBtn>
+            <ToolBtn title="Insert Link" active={Boolean(editor?.isActive("link"))} onClick={handleInsertLink}>
+              <LinkIcon size={14} />
+            </ToolBtn>
+            <ToolBtn title="Insert Image" active={false} onClick={handleInsertImage}>
+              <ImageIcon size={14} />
+            </ToolBtn>
+
+            <div style={{ flex: 1 }} />
+
+            <div ref={exportMenuRef} style={{ position: "relative" }}>
+              <ToolBtn
+                title="Export Note (.md / .folium)"
+                active={showExportMenu}
+                onClick={() => setShowExportMenu((v) => !v)}
+              >
+                <FileOutput size={14} />
+              </ToolBtn>
+
+              {showExportMenu && (
+                <div
+                  style={{
+                    position: "absolute",
+                    top: "calc(100% + 6px)",
+                    right: 0,
+                    width: 240,
+                    backgroundColor: "#1b1b1b",
+                    border: "1px solid #303030",
+                    borderRadius: 8,
+                    padding: 5,
+                    boxShadow: "0 14px 34px rgba(0, 0, 0, 0.72)",
+                    zIndex: 120,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 2,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowExportMenu(false);
+                      handleExportMarkdown(activeTopic.id);
+                    }}
+                    style={exportMenuItemStyle}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.backgroundColor = "#2d2036";
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.backgroundColor = "transparent";
+                    }}
+                  >
+                    <FileOutput size={14} color="#b48ead" style={{ flexShrink: 0 }} />
+                    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
+                      <span style={{ fontSize: 12.5, fontWeight: 600, color: "#ffffff" }}>
+                        Markdown (.md)
+                      </span>
+                      <span style={{ fontSize: 10.5, color: "#888888" }}>
+                        Direct AppData image paths
+                      </span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowExportMenu(false);
+                      handleExportFolium(activeTopic.id);
+                    }}
+                    style={exportMenuItemStyle}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.backgroundColor = "#2d2036";
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.backgroundColor = "transparent";
+                    }}
+                  >
+                    <Package size={14} color="#b48ead" style={{ flexShrink: 0 }} />
+                    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
+                      <span style={{ fontSize: 12.5, fontWeight: 600, color: "#ffffff" }}>
+                        Folium Package (.folium)
+                      </span>
+                      <span style={{ fontSize: 10.5, color: "#888888" }}>
+                        Self-contained note + images
+                      </span>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <ToolBtn
+              title="Toggle Right Panel"
+              active={knowledgeVisible}
+              onClick={onToggleKnowledge}
+            >
+              <PanelRight size={14} />
+            </ToolBtn>
+          </div>
+
+          {/* Lower Horizontal Area: Left SectionMenu Rail (50px) + Editor Canvas */}
+          <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
+            <div
+              style={{
+                width: 50,
+                paddingTop: 16,
+                display: "flex",
+                flexDirection: "column",
+                gap: 5,
+                flexShrink: 0,
+                backgroundColor: "#121212",
+              }}
+            >
+              {SECTION_ITEMS.map((item) => {
+                const active = section === item.key;
+                return (
+                  <button
+                    className="section-rail-btn"
+                    key={item.key}
+                    title={item.label}
+                    onClick={() => setSection(item.key)}
+                    style={{
+                      width: 50,
+                      height: 50,
+                      border: "none",
+                      borderLeft: active ? "3px solid #B48EAD" : "3px solid transparent",
+                      backgroundColor: active ? "#2D2036" : "transparent",
+                      color: active ? "#B48EAD" : "#FFFFFF",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      cursor: "pointer",
+                      padding: 0,
+                    }}
+                  >
+                    {item.icon}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Canvas Stack */}
+            <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+
+          {/* Contextual Table Controls Bar when cursor is inside a table */}
+          {inTable && editor && (
+            <div
+              style={{
+                padding: "4px 16px",
+                backgroundColor: "#1d1822",
+                borderBottom: "1px solid #352541",
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                flexWrap: "wrap",
+                fontSize: 11.5,
+              }}
+            >
+              <span style={{ color: "#b48ead", fontWeight: 600, marginRight: 4 }}>Table:</span>
+              <button onClick={() => editor.chain().focus().addRowAfter().run()} style={tblBtnStyle}>
+                <Rows size={12} /> +Row
+              </button>
+              <button onClick={() => editor.chain().focus().deleteRow().run()} style={tblBtnStyle}>
+                -Row
+              </button>
+              <button onClick={() => editor.chain().focus().addColumnAfter().run()} style={tblBtnStyle}>
+                <Columns size={12} /> +Col
+              </button>
+              <button onClick={() => editor.chain().focus().deleteColumn().run()} style={tblBtnStyle}>
+                -Col
+              </button>
+              <button onClick={() => editor.chain().focus().toggleHeaderRow().run()} style={tblBtnStyle}>
+                Header Row
+              </button>
+              <button
+                title="Align Left"
+                onClick={() => editor.chain().focus().setCellAttribute("textAlign", "left").run()}
+                style={tblBtnStyle}
+              >
+                <AlignLeft size={12} />
+              </button>
+              <button
+                title="Align Center"
+                onClick={() => editor.chain().focus().setCellAttribute("textAlign", "center").run()}
+                style={tblBtnStyle}
+              >
+                <AlignCenter size={12} />
+              </button>
+              <button
+                title="Align Right"
+                onClick={() => editor.chain().focus().setCellAttribute("textAlign", "right").run()}
+                style={tblBtnStyle}
+              >
+                <AlignRight size={12} />
+              </button>
+              <button
+                onClick={() => editor.chain().focus().deleteTable().run()}
+                style={{ ...tblBtnStyle, color: "#bf616a" }}
+              >
+                <Trash2 size={12} /> Delete Table
+              </button>
+            </div>
+          )}
+
+          {/* Find & Replace Bar */}
+          {showFind && (
+            <div
+              style={{
+                padding: "6px 16px",
+                backgroundColor: "#1a1a1a",
+                borderBottom: "1px solid #2b2b2b",
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+              }}
+            >
+              <input
+                id="note-find-input"
+                placeholder="Find in note..."
+                value={findText}
+                onChange={(e) => setFindText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") findNextInEditor();
+                  if (e.key === "Escape") setShowFind(false);
+                }}
+                style={findInputStyle}
+              />
+              <button onClick={findNextInEditor} style={tblBtnStyle}>
+                Next
+              </button>
+              <input
+                placeholder="Replace with..."
+                value={replaceText}
+                onChange={(e) => setReplaceText(e.target.value)}
+                style={findInputStyle}
+              />
+              <button onClick={replaceCurrentInEditor} style={tblBtnStyle}>
+                Replace
+              </button>
+              <button onClick={replaceAllInEditor} style={tblBtnStyle}>
+                All
+              </button>
+              <div style={{ flex: 1 }} />
+              <button
+                onClick={() => setShowFind(false)}
+                style={{ border: "none", background: "transparent", color: "#888888", cursor: "pointer" }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+          )}
+
+          {/* Main Scrollable Document Canvas */}
+          <div
+            onMouseDownCapture={handleCanvasEmptySpaceMouseDown}
+            onContextMenu={openCanvasContextMenu}
+            style={{ flex: 1, overflowY: "auto", padding: "12px 36px 24px 36px" }}
+          >
+            <div style={{ width: "100%" }}>
+              {/* Topic Title */}
+              <div style={{ marginTop: 10, marginBottom: 8 }}>
+                <h1
+                  style={{
+                    margin: 0,
+                    fontSize: 28,
+                    fontWeight: 700,
+                    color: "#ffffff",
+                  }}
+                >
+                  {activeTopic.name}
+                </h1>
+              </div>
+
+              <EditorContent editor={editor} />
+            </div>
+          </div>
+
+          {/* Bottom Status Row (matching original editor.py) */}
+          <div
+            style={{
+              height: 24,
+              padding: "0 40px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              color: "#666666",
+              fontSize: 11,
+              flexShrink: 0,
+            }}
+          >
+            <span>{section}</span>
+            <span>
+              {wordCount} words · {saveStatus}
+            </span>
+          </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Paste Markdown / ChatGPT Dialog */}
+      {showMarkdownModal && (
+        <div
+          onClick={() => setShowMarkdownModal(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            backgroundColor: "rgba(0,0,0,0.65)",
+            zIndex: 95,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: 640,
+              maxWidth: "92vw",
+              backgroundColor: "#1b1b1b",
+              border: "1px solid #333333",
+              borderRadius: 10,
+              padding: 18,
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ fontSize: 14, fontWeight: 700 }}>
+                Paste ChatGPT / Gemini / Markdown Notes
+              </span>
+              <button
+                onClick={() => setShowMarkdownModal(false)}
+                style={{ border: "none", background: "transparent", color: "#888888", cursor: "pointer" }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div style={{ fontSize: 12, color: "#888888" }}>
+              Supports Markdown headings, lists, tables, fenced code blocks, ChatGPT{" "}
+              <code>\[...\]</code> / <code>\(...\)</code> and Gemini <code>$...$</code> /{" "}
+              <code>$$...$$</code> math.
+            </div>
+            <textarea
+              autoFocus
+              rows={12}
+              value={markdownDraft}
+              onChange={(e) => setMarkdownDraft(e.target.value)}
+              placeholder="Paste copied ChatGPT, Gemini, or Markdown text here..."
+              style={{
+                backgroundColor: "#121212",
+                border: "1px solid #333333",
+                borderRadius: 8,
+                color: "#ffffff",
+                padding: 12,
+                fontFamily: "Consolas, monospace",
+                fontSize: 12.5,
+                resize: "vertical",
+              }}
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button onClick={() => setShowMarkdownModal(false)} style={tblBtnStyle}>
+                Cancel
+              </button>
+              <button
+                onClick={() => {
+                  if (editor && markdownDraft.trim()) {
+                    editor
+                      .chain()
+                      .focus()
+                      .insertContent(markdownAndLatexToHtml(markdownDraft, resolvePasteImage))
+                      .run();
+                  }
+                  setShowMarkdownModal(false);
+                }}
+                style={{
+                  border: "none",
+                  borderRadius: 6,
+                  backgroundColor: "#7c4dff",
+                  color: "#ffffff",
+                  padding: "6px 14px",
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Insert Rendered Note
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {ctxMenu && (
+        <ContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          items={ctxMenu.items}
+          onClose={() => setCtxMenu(null)}
+        />
+      )}
+
+    </div>
+  );
+};
+
+const ToolBtn: React.FC<{
+  title: string;
+  active: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}> = ({ title, active, onClick, children }) => (
+  <button
+    className={`icon-hover-btn ${active ? "icon-hover-btn--active" : ""}`}
+    title={title}
+    onClick={onClick}
+    style={{
+      minWidth: 26,
+      height: 26,
+      padding: "0 5px",
+      borderRadius: 5,
+      border: "none",
+      backgroundColor: active ? "#2d2036" : "transparent",
+      color: active ? "#b48ead" : "#bbbbbb",
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      cursor: "pointer",
+    }}
+  >
+    {children}
+  </button>
+);
+
+const Divider = () => (
+  <div style={{ width: 1, height: 16, backgroundColor: "#2f2f2f", margin: "0 4px" }} />
+);
+
+const MenuBtn: React.FC<{ icon: React.ReactNode; label: string; onClick: () => void }> = ({
+  icon,
+  label,
+  onClick,
+}) => (
+  <button
+    onClick={onClick}
+    style={{
+      width: "100%",
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      padding: "6px 10px",
+      border: "none",
+      borderRadius: 4,
+      background: "transparent",
+      color: "#dddddd",
+      fontSize: 12,
+      cursor: "pointer",
+      textAlign: "left",
+    }}
+  >
+    {icon}
+    <span>{label}</span>
+  </button>
+);
+
+const tblBtnStyle: React.CSSProperties = {
+  border: "none",
+  backgroundColor: "#2a2430",
+  color: "#e0e0e0",
+  borderRadius: 4,
+  padding: "3px 8px",
+  fontSize: 11.5,
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 4,
+  cursor: "pointer",
+};
+
+const findInputStyle: React.CSSProperties = {
+  backgroundColor: "#252525",
+  border: "1px solid #3a3a3a",
+  borderRadius: 5,
+  padding: "4px 8px",
+  color: "#ffffff",
+  fontSize: 12,
+  width: 170,
+};
+
+const exportMenuItemStyle: React.CSSProperties = {
+  width: "100%",
+  display: "flex",
+  alignItems: "center",
+  gap: 10,
+  padding: "8px 10px",
+  borderRadius: 6,
+  border: "none",
+  backgroundColor: "transparent",
+  cursor: "pointer",
+  textAlign: "left",
+  transition: "background-color 120ms ease",
+};

@@ -1,0 +1,477 @@
+@import "katex/dist/katex.min.css";
+
+:root {
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+  outline: none;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: #121212;
+  color: #ffffff;
+  font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #333333;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #555555;
+}
+
+/* ── TipTap Rich Markdown + KaTeX Editor ─────────────────────────────── */
+.folium-editor {
+  color: #ffffff;
+  font-size: 15px;
+  line-height: 1.65;
+  min-height: 100%;
+  padding: 16px 0 120px 0;
+  user-select: text;
+}
+
+.folium-editor p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: #555555;
+  pointer-events: none;
+  height: 0;
+}
+
+.folium-editor h1 {
+  font-size: 28px;
+  font-weight: 700;
+  margin: 18px 0 8px 0;
+  color: #ffffff;
+}
+.folium-editor h2 {
+  font-size: 22px;
+  font-weight: 600;
+  margin: 16px 0 6px 0;
+  color: #ffffff;
+}
+.folium-editor h3 {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 14px 0 6px 0;
+  color: #ffffff;
+}
+.folium-editor h4 {
+  font-size: 15px;
+  font-weight: 700;
+  margin: 12px 0 4px 0;
+  color: #e5e5e5;
+}
+.folium-editor h5 {
+  font-size: 13.5px;
+  font-weight: 700;
+  margin: 10px 0 4px 0;
+  color: #cccccc;
+}
+.folium-editor h6 {
+  font-size: 12.5px;
+  font-weight: 700;
+  margin: 8px 0 4px 0;
+  color: #b48ead;
+}
+
+.folium-editor p {
+  margin: 6px 0;
+}
+
+.folium-editor ul {
+  list-style-type: disc;
+  padding-left: 24px;
+  margin: 6px 0;
+}
+
+.folium-editor ul ul {
+  list-style-type: circle;
+}
+
+.folium-editor ul ul ul {
+  list-style-type: square;
+}
+
+.folium-editor ol {
+  list-style-type: decimal;
+  padding-left: 24px;
+  margin: 6px 0;
+}
+
+.folium-editor ol ol {
+  list-style-type: lower-alpha;
+}
+
+.folium-editor ol ol ol {
+  list-style-type: lower-roman;
+}
+
+.folium-editor ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 4px;
+}
+
+.folium-editor ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.folium-editor ul[data-type="taskList"] li > label {
+  margin-top: 4px;
+  user-select: none;
+  cursor: pointer;
+}
+
+.folium-editor ul[data-type="taskList"] li > label input[type="checkbox"] {
+  accent-color: #b48ead;
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+.folium-editor ul[data-type="taskList"] li[data-checked="true"] > div > p {
+  color: #777777;
+  text-decoration: line-through;
+}
+
+.folium-editor blockquote {
+  margin: 10px 0;
+  padding: 6px 14px;
+  border-left: 3px solid #b48ead;
+  background-color: #1a1820;
+  color: #d4d4d4;
+  border-radius: 0 6px 6px 0;
+}
+
+.folium-editor code {
+  font-family: "Courier New", Consolas, monospace;
+  font-size: 13px;
+  color: #b48ead;
+  background: #242424;
+  padding: 2px 5px;
+  border-radius: 4px;
+}
+
+.folium-editor pre {
+  background: #181818;
+  border: 1px solid #2e2e2e;
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin: 10px 0;
+  overflow-x: auto;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #d8dee9;
+}
+
+.folium-editor pre code {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  font-size: inherit;
+}
+
+.folium-editor hr {
+  border: none;
+  border-top: 1px solid #3a3a3a;
+  margin: 0;
+  width: 100%;
+  transition: border-color 120ms ease;
+}
+
+.folium-editor .folium-hr-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 10px 0;
+  margin: 6px 0;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.folium-editor .folium-hr-wrap::before {
+  content: "";
+  position: absolute;
+  left: -32px;
+  top: 0;
+  bottom: 0;
+  width: 32px;
+}
+
+.folium-editor .folium-hr-wrap:hover {
+  background-color: rgba(180, 142, 173, 0.08);
+}
+
+.folium-editor .folium-hr-wrap:hover hr {
+  border-top-color: #6b4e7b;
+}
+
+.folium-editor .folium-hr-wrap.ProseMirror-selectednode {
+  background-color: rgba(124, 77, 255, 0.14);
+  outline: 1px solid rgba(180, 142, 173, 0.45);
+}
+
+.folium-editor .folium-hr-wrap.ProseMirror-selectednode hr {
+  border-top-color: #b48ead;
+}
+
+.folium-editor .folium-hr-del-btn {
+  position: absolute;
+  left: -28px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid #352541;
+  background-color: #1b1720;
+  color: #b48ead;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.folium-editor .folium-hr-wrap:hover .folium-hr-del-btn,
+.folium-editor .folium-hr-wrap.ProseMirror-selectednode .folium-hr-del-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.folium-editor .folium-hr-del-btn:hover {
+  background-color: #3a1f28;
+  border-color: #bf616a;
+  color: #f38ba8;
+}
+
+.folium-editor a {
+  color: #88c0d0;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.folium-editor table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 12px 0;
+  background: #1e1e1e;
+}
+
+.folium-editor th,
+.folium-editor td {
+  border: 1px solid #4d305a;
+  padding: 8px 10px;
+  min-width: 60px;
+  vertical-align: top;
+}
+
+.folium-editor th {
+  background: #2d2036;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.folium-editor .selectedCell {
+  background: rgba(180, 142, 173, 0.16);
+}
+
+.folium-editor img {
+  max-width: 100%;
+  border-radius: 6px;
+  display: block;
+}
+
+.folium-editor .folium-img-wrap {
+  position: relative;
+  display: inline-block;
+  vertical-align: top;
+  max-width: 100%;
+  margin: 4px 8px 4px 0;
+  border-radius: 6px;
+  line-height: 0;
+  user-select: none;
+}
+
+.folium-editor .folium-img-wrap.ProseMirror-selectednode img {
+  outline: 2px solid #b48ead;
+  outline-offset: 2px;
+}
+
+.folium-editor .folium-img-close-btn {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid rgba(180, 142, 173, 0.45);
+  background-color: rgba(20, 17, 24, 0.85);
+  color: #e8dce8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.folium-editor .folium-img-wrap:hover .folium-img-close-btn,
+.folium-editor .folium-img-wrap.ProseMirror-selectednode .folium-img-close-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.folium-editor .folium-img-close-btn:hover {
+  background-color: #3a1f28;
+  border-color: #bf616a;
+  color: #f38ba8;
+}
+
+.folium-editor .folium-img-resize-handle {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background-color: rgba(24, 20, 30, 0.88);
+  border: 1.5px solid #b48ead;
+  cursor: nwse-resize;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.folium-editor .folium-img-wrap:hover .folium-img-resize-handle,
+.folium-editor .folium-img-wrap.ProseMirror-selectednode .folium-img-resize-handle,
+.folium-editor .folium-img-wrap.is-resizing .folium-img-resize-handle {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.folium-editor .folium-img-resize-handle:hover,
+.folium-editor .folium-img-wrap.is-resizing .folium-img-resize-handle {
+  background-color: #7c4dff;
+  border-color: #ffffff;
+}
+
+.folium-editor .math-inline {
+  display: inline-block;
+  padding: 1px 4px;
+  margin: 0 1px;
+  border-radius: 4px;
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.folium-editor .math-inline:hover {
+  background: rgba(180, 142, 173, 0.16);
+}
+
+.folium-editor .math-block {
+  margin: 12px 0;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  overflow-x: auto;
+  cursor: pointer;
+}
+
+.folium-editor .math-block:hover {
+  border-color: rgba(180, 142, 173, 0.45);
+}
+
+.folium-editor .katex {
+  color: #ffffff;
+}
+
+.sidebar-action-btn {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #cccccc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.sidebar-action-btn:hover {
+  background-color: #2d2036;
+  color: #b48ead;
+}
+
+.sidebar-action-btn--danger:hover {
+  background-color: rgba(229, 115, 115, 0.16);
+  color: #ff7b7b;
+}
+
+.icon-hover-btn {
+  border-radius: 5px;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.icon-hover-btn:hover {
+  background-color: #2d2036 !important;
+  color: #b48ead !important;
+}
+
+.icon-hover-btn--active:hover {
+  background-color: #3a2947 !important;
+  color: #e2bfff !important;
+}
+
+.icon-hover-box {
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.icon-hover-box:hover {
+  background-color: #2d2036 !important;
+  border-color: #4a315a !important;
+  color: #b48ead !important;
+}
+
+.section-rail-btn {
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.section-rail-btn:hover {
+  background-color: #241d29 !important;
+  color: #b48ead !important;
+}

@@ -31,3 +31,12 @@ Thumbs.db
 *.log
 crash.log
 test_crash.py
+
+# Generated math cache
+assets/math_cache/
+
+# Node / Vite / Tauri WebView2 build artifacts
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
