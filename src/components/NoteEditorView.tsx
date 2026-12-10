@@ -25,6 +25,8 @@ import {
   Columns2,
   Columns3,
   Copy,
+  Eye,
+  EyeOff,
   FileCode2,
   FileOutput,
   FileText,
@@ -65,8 +67,10 @@ import { openDarkPrompt } from "../lib/darkPrompt";
 import { FoliumHorizontalRule } from "../lib/horizontalRuleExtension";
 import { FoliumImage, ImageRow } from "../lib/imageExtension";
 import { MathBlock, MathInline } from "../lib/katexExtension";
+import { FoliumDocument, QaAnswer, QaCard, QaQuestion } from "../lib/qaCardExtension";
 import {
   looksLikeMarkdownOrMath,
+  looksLikeQaPaste,
   markdownAndLatexToHtml,
   sliceToMarkdown,
   tiptapJsonToMarkdown,
@@ -373,6 +377,10 @@ export const NoteEditorView: React.FC<Props> = ({
     NOTES: initialAppState["study_mode_NOTES"] === "study" ? "study" : "master",
     QUESTIONS: initialAppState["study_mode_QUESTIONS"] === "study" ? "study" : "master",
   }));
+  const [quizMode, setQuizMode] = useState<boolean>(
+    () => initialAppState["questions_quiz_mode"] !== "false",
+  );
+  const [qaCardCount, setQaCardCount] = useState<number>(0);
   const [viewMode, setViewMode] = useState<"canvas" | "raw" | "split">(() => {
     const saved = initialAppState["note_view_mode"];
     return saved === "raw" || saved === "split" || saved === "canvas" ? saved : "canvas";
@@ -453,6 +461,22 @@ export const NoteEditorView: React.FC<Props> = ({
       study_mode_QUESTIONS: copyModeBySection.QUESTIONS,
     });
   }, [copyModeBySection, onPersistState]);
+
+  useEffect(() => {
+    onPersistState({
+      questions_quiz_mode: quizMode ? "true" : "false",
+    });
+  }, [quizMode, onPersistState]);
+
+  const updateQaStats = useCallback((doc: any) => {
+    let total = 0;
+    doc?.forEach?.((node: any) => {
+      if (node?.type?.name === "qaCard") {
+        total += 1;
+      }
+    });
+    setQaCardCount(total);
+  }, []);
 
   useEffect(() => {
     onPersistState({ note_view_mode: viewMode });
@@ -555,7 +579,10 @@ export const NoteEditorView: React.FC<Props> = ({
       if (!ed || ed.isDestroyed || activeKeyRef.current !== `${topicId}:${sec}`) {
         return null;
       }
-      const parsedHtml = markdownAndLatexToHtml(md, resolvePasteImage) || "<p></p>";
+      const isQuestionsSec = sec === "QUESTIONS" || sec === "QUESTIONS_STUDY";
+      const parsedHtml =
+        markdownAndLatexToHtml(md, resolvePasteImage, { parseQaCards: isQuestionsSec }) ||
+        "<p></p>";
       suppressRawSyncRef.current = true;
       suppressSaveRef.current = true;
       try {
@@ -569,6 +596,7 @@ export const NoteEditorView: React.FC<Props> = ({
       const wc = plain.trim() ? plain.trim().split(/\s+/).length : 0;
       setWordCount(wc);
       extractOutline(ed.state.doc);
+      updateQaStats(ed.state.doc);
       blockLineRangesRef.current = tiptapJsonToMarkdownWithLineMap(ed.getJSON()).blockLineRanges;
 
       const html = ed.getHTML();
@@ -607,7 +635,10 @@ export const NoteEditorView: React.FC<Props> = ({
       }
       // If activeKeyRef already changed before flush ran, convert pending raw markdown directly
       pendingRawRef.current = null;
-      const fallbackHtml = markdownAndLatexToHtml(r.md, resolvePasteImage) || "<p></p>";
+      const isQuestionsSec = r.section === "QUESTIONS" || r.section === "QUESTIONS_STUDY";
+      const fallbackHtml =
+        markdownAndLatexToHtml(r.md, resolvePasteImage, { parseQaCards: isQuestionsSec }) ||
+        "<p></p>";
       await persistEditor(r.topicId, r.section, fallbackHtml, true);
       return;
     }
@@ -645,10 +676,52 @@ export const NoteEditorView: React.FC<Props> = ({
     };
   }, [flushPendingSave]);
 
+  const insertSmartPastedText = useCallback((ed: Editor, plainClip: string): boolean => {
+    const isQuestionsActive = sectionRef.current === "QUESTIONS";
+    const isQa = isQuestionsActive && looksLikeQaPaste(plainClip);
+    if (!isQa && !looksLikeMarkdownOrMath(plainClip)) {
+      return false;
+    }
+
+    const parsedHtml = markdownAndLatexToHtml(plainClip, resolvePasteImage, {
+      parseQaCards: isQuestionsActive,
+    });
+
+    if (isQa && ed.isActive("qaCard")) {
+      const { $from } = ed.state.selection;
+      let cardDepth = -1;
+      for (let d = $from.depth; d >= 1; d--) {
+        if ($from.node(d).type.name === "qaCard") {
+          cardDepth = d;
+          break;
+        }
+      }
+      if (cardDepth >= 1) {
+        const cardNode = $from.node(cardDepth);
+        const isCardEmpty =
+          cardNode.textContent.trim().length === 0 &&
+          !cardNode.content.firstChild?.content.firstChild?.isAtom;
+        const fromPos = $from.before(cardDepth);
+        const toPos = $from.after(cardDepth);
+        if (isCardEmpty) {
+          ed.chain().focus().insertContentAt({ from: fromPos, to: toPos }, parsedHtml).run();
+        } else {
+          ed.chain().focus().insertContentAt(toPos, parsedHtml).run();
+        }
+        return true;
+      }
+    }
+
+    ed.chain().focus().insertContent(parsedHtml).run();
+    return true;
+  }, []);
+
   const editor = useEditor({
     shouldRerenderOnTransaction: false,
     extensions: [
+      FoliumDocument,
       StarterKit.configure({
+        document: false,
         heading: { levels: [1, 2, 3, 4, 5, 6] },
         codeBlock: { HTMLAttributes: { class: "folium-codeblock" } },
         horizontalRule: false,
@@ -673,6 +746,9 @@ export const NoteEditorView: React.FC<Props> = ({
       AlignableTableCell,
       ColumnLayout,
       ColumnCell,
+      QaCard,
+      QaQuestion,
+      QaAnswer,
       MathInline,
       MathBlock,
     ],
@@ -732,11 +808,9 @@ export const NoteEditorView: React.FC<Props> = ({
           return true;
         }
 
-        // 2. Smart Markdown/LaTeX conversion (including multiple images with dimensions)
-        if (plainClip && looksLikeMarkdownOrMath(plainClip)) {
+        // 2. Smart Markdown/LaTeX & Questions Q&A auto-split conversion
+        if (plainClip && insertSmartPastedText(editor, plainClip)) {
           event.preventDefault();
-          const parsedHtml = markdownAndLatexToHtml(plainClip, resolvePasteImage);
-          editor.chain().focus().insertContent(parsedHtml).run();
           return true;
         }
 
@@ -769,6 +843,9 @@ export const NoteEditorView: React.FC<Props> = ({
       setSaveStatus("Typing...");
 
       pendingDirtyRef.current = { topicId: tId, section: sec };
+      if (sec === "QUESTIONS" || sec === "QUESTIONS_STUDY") {
+        updateQaStats(ed.state.doc);
+      }
 
       if (metaTimerRef.current) window.clearTimeout(metaTimerRef.current);
       metaTimerRef.current = window.setTimeout(() => {
@@ -870,10 +947,14 @@ export const NoteEditorView: React.FC<Props> = ({
           if (activeKeyRef.current !== key) return;
           const masterRaw = master?.content ?? "";
           const masterTrimmed = masterRaw.trim();
+          const isQuestionsSec =
+            masterBaseSection === "QUESTIONS";
           if (masterTrimmed && masterTrimmed !== "<p></p>") {
             const initialStudyHtml =
               !masterTrimmed.startsWith("<") && looksLikeMarkdownOrMath(masterRaw)
-                ? markdownAndLatexToHtml(masterRaw, resolvePasteImage)
+                ? markdownAndLatexToHtml(masterRaw, resolvePasteImage, {
+                    parseQaCards: isQuestionsSec,
+                  })
                 : hydrateHtmlImages(masterRaw) || "<p></p>";
             await api.saveNote(targetTopicId, targetStorageSection, initialStudyHtml, false);
             if (activeKeyRef.current !== key) return;
@@ -882,10 +963,13 @@ export const NoteEditorView: React.FC<Props> = ({
           }
         }
 
+        const isQuestionsSec = masterBaseSection === "QUESTIONS";
         suppressSaveRef.current = true;
         const contentToLoad =
-          raw && !raw.trim().startsWith("<") && looksLikeMarkdownOrMath(raw)
-            ? markdownAndLatexToHtml(raw, resolvePasteImage)
+          raw && !raw.trim().startsWith("<") && (looksLikeMarkdownOrMath(raw) || (isQuestionsSec && looksLikeQaPaste(raw)))
+            ? markdownAndLatexToHtml(raw, resolvePasteImage, {
+                parseQaCards: isQuestionsSec,
+              })
             : hydrateHtmlImages(raw) || "<p></p>";
         editor.commands.setContent(contentToLoad, false);
         suppressSaveRef.current = false;
@@ -900,6 +984,7 @@ export const NoteEditorView: React.FC<Props> = ({
         const wc = plain.trim() ? plain.trim().split(/\s+/).length : 0;
         setWordCount(wc);
         extractOutline(editor.state.doc);
+        updateQaStats(editor.state.doc);
         setSaveStatus("Saved");
       } catch (err) {
         console.error("Failed to load note:", err);
@@ -911,6 +996,7 @@ export const NoteEditorView: React.FC<Props> = ({
     effectiveSection,
     editor,
     extractOutline,
+    updateQaStats,
     onOutlineChange,
     flushPendingSave,
     syncMarkdownFromEditor,
@@ -920,14 +1006,17 @@ export const NoteEditorView: React.FC<Props> = ({
     if (!activeTopicId || !supportsStudyCopy) return;
     const baseSec = section as StudyCapableSection;
     const studySec: StorageSectionType = `${baseSec}_STUDY`;
+    const isQuestionsSec = baseSec === "QUESTIONS";
 
     await flushPendingSave();
     try {
       const master = await api.getNote(activeTopicId, baseSec);
       const raw = master?.content ?? "";
       const masterHtml =
-        raw && !raw.trim().startsWith("<") && looksLikeMarkdownOrMath(raw)
-          ? markdownAndLatexToHtml(raw, resolvePasteImage)
+        raw && !raw.trim().startsWith("<") && (looksLikeMarkdownOrMath(raw) || (isQuestionsSec && looksLikeQaPaste(raw)))
+          ? markdownAndLatexToHtml(raw, resolvePasteImage, {
+              parseQaCards: isQuestionsSec,
+            })
           : hydrateHtmlImages(raw) || "<p></p>";
 
       await api.saveNote(activeTopicId, studySec, masterHtml, true);
@@ -947,6 +1036,7 @@ export const NoteEditorView: React.FC<Props> = ({
         const wc = plain.trim() ? plain.trim().split(/\s+/).length : 0;
         setWordCount(wc);
         extractOutline(ed.state.doc);
+        updateQaStats(ed.state.doc);
         setSaveStatus("Reset from Master");
       }
     } catch (err) {
@@ -960,7 +1050,13 @@ export const NoteEditorView: React.FC<Props> = ({
     flushPendingSave,
     syncMarkdownFromEditor,
     extractOutline,
+    updateQaStats,
   ]);
+
+  const handleAddQuestionCard = useCallback(() => {
+    if (!editor || !editor.isEditable) return;
+    editor.chain().focus().insertQaCard().run();
+  }, [editor]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1053,8 +1149,7 @@ export const NoteEditorView: React.FC<Props> = ({
           }
         }
 
-        if (plainContent && looksLikeMarkdownOrMath(plainContent)) {
-          editor.chain().focus().insertContent(markdownAndLatexToHtml(plainContent, resolvePasteImage)).run();
+        if (plainContent && insertSmartPastedText(editor, plainContent)) {
           return;
         }
 
@@ -1075,7 +1170,9 @@ export const NoteEditorView: React.FC<Props> = ({
     try {
       const clip = await navigator.clipboard.readText();
       if (clip) {
-        editor.chain().focus().insertContent(markdownAndLatexToHtml(clip, resolvePasteImage)).run();
+        if (!insertSmartPastedText(editor, clip)) {
+          editor.chain().focus().insertContent(markdownAndLatexToHtml(clip, resolvePasteImage)).run();
+        }
         return;
       }
     } catch {
@@ -1401,9 +1498,10 @@ ${body}
     const containerRect = e.currentTarget.getBoundingClientRect();
     if (e.clientX > containerRect.left + e.currentTarget.clientWidth) return;
 
-    const lastChild = editor.view.dom.lastElementChild;
-    if (!lastChild) return;
-    const lastRect = lastChild.getBoundingClientRect();
+    const children = Array.from(editor.view.dom.children) as HTMLElement[];
+    const lastVisible = [...children].reverse().find((el) => el.getBoundingClientRect().height > 0);
+    if (!lastVisible) return;
+    const lastRect = lastVisible.getBoundingClientRect();
     if (e.clientY <= lastRect.bottom) return;
 
     e.preventDefault();
@@ -1862,6 +1960,28 @@ ${body}
         disabled: !editable,
         onClick: () => editor.chain().focus().insertColumnLayout("choose").run(),
       },
+      ...(section === "QUESTIONS"
+        ? [
+            {
+              key: "ins-qa-card",
+              label: "Insert Q&A Card",
+              icon: <HelpCircle size={13} />,
+              disabled: !editable,
+              onClick: () => handleAddQuestionCard(),
+            } as ContextMenuEntry,
+          ]
+        : []),
+      ...(editor.isActive("qaCard") && editable
+        ? [
+            {
+              key: "del-qa-card",
+              label: "Delete Q&A Card",
+              icon: <Trash2 size={13} />,
+              danger: true,
+              onClick: () => editor.chain().focus().deleteCurrentQaCard().run(),
+            } as ContextMenuEntry,
+          ]
+        : []),
     );
 
     if (onImage) {
@@ -2832,6 +2952,96 @@ ${body}
             </div>
           )}
 
+          {/* Questions Q&A Deck Controls Bar */}
+          {section === "QUESTIONS" && (
+            <div
+              data-testid="questions-deck-bar"
+              style={{
+                padding: "6px 16px",
+                backgroundColor: "#161419",
+                borderBottom: "1px solid #2b2333",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+                fontSize: 11.5,
+                flexShrink: 0,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  data-testid="qa-quiz-mode-btn"
+                  aria-pressed={quizMode}
+                  onClick={() =>
+                    setQuizMode((q) => {
+                      const next = !q;
+                      if (next) {
+                        window.dispatchEvent(new CustomEvent("folium:qa-reset-reveal"));
+                      }
+                      return next;
+                    })
+                  }
+                  title="Hide & blur answers for active recall self-testing"
+                  style={{
+                    ...tblBtnStyle,
+                    backgroundColor: quizMode ? "#2d2036" : "#1d1d20",
+                    borderColor: quizMode ? "#69467e" : "#333338",
+                    color: quizMode ? "#e7c5eb" : "#9c9ca3",
+                    fontWeight: 600,
+                  }}
+                >
+                  {quizMode ? <EyeOff size={12} /> : <Eye size={12} />}
+                  Quiz Mode: {quizMode ? "ON" : "OFF"}
+                </button>
+
+                {quizMode && qaCardCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="qa-hide-all-btn"
+                    onClick={() => window.dispatchEvent(new CustomEvent("folium:qa-reset-reveal"))}
+                    title="Blur all filled answers again"
+                    style={tblBtnStyle}
+                  >
+                    <EyeOff size={12} />
+                    Hide All Answers
+                  </button>
+                )}
+
+                <span
+                  data-testid="qa-card-count"
+                  style={{
+                    fontSize: 11,
+                    color: "#8e8896",
+                    fontWeight: 500,
+                  }}
+                >
+                  {qaCardCount} {qaCardCount === 1 ? "Question" : "Questions"}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                data-testid="qa-add-btn"
+                disabled={!editor || isLocked}
+                onClick={handleAddQuestionCard}
+                title="Insert a new Q&A Card (Ctrl+Enter switches Q → A)"
+                style={{
+                  ...tblBtnStyle,
+                  backgroundColor: "#2d2036",
+                  borderColor: "#69467e",
+                  color: "#f2dcf5",
+                  fontWeight: 600,
+                  opacity: !editor || isLocked ? 0.5 : 1,
+                }}
+              >
+                <Plus size={12} />
+                Add Question
+              </button>
+            </div>
+          )}
+
           {/* Contextual Column Layout Bar when cursor is inside a multi-column layout */}
           {inColumns && editor && (
             <div
@@ -3085,7 +3295,12 @@ ${body}
                     </h1>
                   </div>
 
-                  <EditorContent editor={editor} />
+                  <div
+                    className={section === "QUESTIONS" ? "folium-questions-host" : undefined}
+                    data-quiz-mode={section === "QUESTIONS" && quizMode ? "true" : "false"}
+                  >
+                    <EditorContent editor={editor} />
+                  </div>
                 </div>
               </div>
             </div>

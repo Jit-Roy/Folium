@@ -723,3 +723,272 @@ body,
 .folium-outline-math .katex {
   font-size: 0.92em;
 }
+
+/* ── Q&A Cards (Questions Active Recall Deck) ───────────────────────────── */
+.folium-editor {
+  counter-reset: folium-qa-counter;
+}
+
+.folium-editor .folium-qa-card {
+  counter-increment: folium-qa-counter;
+  position: relative;
+  margin: 14px 0;
+  border-radius: 10px;
+  border: 1px solid #2e2536;
+  background-color: #161518;
+  overflow: hidden;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.folium-editor .folium-qa-card:hover {
+  border-color: #463254;
+}
+
+.folium-editor .folium-qa-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background-color: #1c1821;
+  border-bottom: 1px solid #2a2232;
+  user-select: none;
+}
+
+.folium-editor .folium-qa-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.folium-editor .folium-qa-num-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #e2c8e0;
+  background-color: #2d2036;
+  border: 1px solid #493259;
+  border-radius: 5px;
+  padding: 1px 7px;
+}
+
+.folium-editor .folium-qa-num-badge::after {
+  content: counter(folium-qa-counter);
+}
+
+.folium-editor .folium-qa-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.folium-editor .folium-qa-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid #352b3f;
+  background-color: #221d28;
+  color: #cfc6d6;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.folium-editor .folium-qa-action-btn:hover {
+  background-color: #2d2036;
+  border-color: #5b3e6e;
+  color: #ffffff;
+}
+
+/* Only show Show/Hide Answer button when Quiz Mode is ON */
+.folium-editor .folium-qa-reveal-btn {
+  display: none;
+}
+
+.folium-questions-host[data-quiz-mode="true"]
+  .folium-qa-card:not([data-empty-answer="true"])
+  .folium-qa-reveal-btn {
+  display: inline-flex;
+}
+
+.folium-editor .folium-qa-del-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #888888;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.folium-editor .folium-qa-del-btn:hover {
+  background-color: #3a1f28;
+  border-color: #bf616a;
+  color: #f38ba8;
+}
+
+.folium-editor .folium-qa-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.folium-editor .folium-qa-question {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid #26222c;
+  background-color: #18161b;
+}
+
+.folium-editor .folium-qa-q-badge {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  margin-top: 4px;
+  border-radius: 5px;
+  background-color: #2d2036;
+  border: 1px solid #533a63;
+  color: #d8b4dc;
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+
+.folium-editor .folium-qa-q-content {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.folium-editor .folium-qa-q-content > p:first-child,
+.folium-editor .folium-qa-a-content > p:first-child {
+  margin-top: 2px;
+}
+
+.folium-editor .folium-qa-q-content > *:last-child,
+.folium-editor .folium-qa-a-content > *:last-child {
+  margin-bottom: 2px;
+}
+
+.folium-editor .folium-qa-answer {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  background-color: #141316;
+}
+
+.folium-editor .folium-qa-a-badge {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  margin-top: 4px;
+  border-radius: 5px;
+  background-color: #1f242c;
+  border: 1px solid #354152;
+  color: #88c0d0;
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+
+.folium-editor .folium-qa-a-body {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+}
+
+.folium-editor .folium-qa-a-content {
+  min-width: 0;
+  filter: none;
+  transition: opacity 140ms ease;
+}
+
+/* Placeholders inside empty Q and A areas */
+.folium-editor .folium-qa-q-content > p:only-child:has(> br.ProseMirror-trailingBreak:only-child)::before {
+  content: "Type your question here (math, code, images ok)...";
+  float: left;
+  color: #5b5563;
+  pointer-events: none;
+  height: 0;
+  font-weight: 400;
+}
+
+.folium-editor .folium-qa-a-content > p:only-child:has(> br.ProseMirror-trailingBreak:only-child)::before {
+  content: "Type the answer here (steps, formulas, tables ok)...";
+  float: left;
+  color: #555b66;
+  pointer-events: none;
+  height: 0;
+  font-weight: 400;
+}
+
+.folium-editor .folium-qa-reveal-overlay {
+  display: none;
+  position: absolute;
+  inset: -4px;
+  border: 1px dashed #3d2d4a;
+  border-radius: 7px;
+  background: rgba(20, 18, 24, 0.56);
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 4;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.folium-editor .folium-qa-reveal-overlay:hover {
+  background: rgba(34, 24, 44, 0.72);
+  border-color: #7c5694;
+}
+
+.folium-editor .folium-qa-reveal-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background-color: #2d2036;
+  border: 1px solid #593b6b;
+  color: #ebd6ec;
+  font-size: 11.5px;
+  font-weight: 600;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+/* Blur answer when Quiz Mode is ON, answer has content, and card is not yet revealed */
+.folium-questions-host[data-quiz-mode="true"]
+  .folium-qa-card[data-revealed="false"]:not([data-empty-answer="true"])
+  .folium-qa-a-content {
+  filter: blur(7px);
+  opacity: 0.42;
+  user-select: none;
+  pointer-events: none;
+  max-height: 76px;
+  overflow: hidden;
+}
+
+.folium-questions-host[data-quiz-mode="true"]
+  .folium-qa-card[data-revealed="false"]:not([data-empty-answer="true"])
+  .folium-qa-reveal-overlay {
+  display: flex;
+}

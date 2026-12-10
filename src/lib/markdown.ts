@@ -53,7 +53,105 @@ function isLocalFileRef(src: string): string | null {
   return null;
 }
 
-export function markdownAndLatexToHtml(
+export interface MarkdownParseOptions {
+  parseQaCards?: boolean;
+}
+
+const EXPLICIT_Q_LINE_RE =
+  /^\s*(?:#{1,6}\s*)?(?:[-*+]\s*)?(?:\*\*|__)?(?:\d{1,3}\s*[.)]\s*)?(?:\*\*|__)?(?:Q(?:\s*\d+)?|Question(?:\s*\d+)?)(?:\*\*|__)?\s*[:.\-—]\s*(.*)$/i;
+const NUMBERED_Q_LINE_RE = /^\s*(?:#{1,6}\s*)?(?:\d{1,3})\s*[.)]\s+(.+)$/;
+const EXPLICIT_A_LINE_RE =
+  /^\s*(?:#{1,6}\s*)?(?:[-*+]\s*)?(?:\*\*|__)?(?:(?:Answer|Ans)(?:\*\*|__)?\s*[:.\-—]|A(?:\*\*|__)?\s*[:\-—])\s*(.*)$/i;
+const QA_END_COMMENT_RE = /^\s*<!--\s*\/qa\s*-->\s*$/i;
+
+function stripEdgeBold(s: string): string {
+  let t = s.trim();
+  // Handle **Q1. Foo?** or **Answer:** trailing/leading bold markers
+  if (t.startsWith("**") && t.endsWith("**") && t.length >= 4) {
+    t = t.slice(2, -2).trim();
+  } else if (t.startsWith("__") && t.endsWith("__") && t.length >= 4) {
+    t = t.slice(2, -2).trim();
+  }
+  // Remove stray closing bold left over after "**Q1:** Question text" or "**Answer:** text"
+  if (!t.includes("**")) return t;
+  if (/^\*\*\s*$/.test(t)) return "";
+  if (t.startsWith("**") && (t.match(/\*\*/g)?.length ?? 0) === 1) {
+    t = t.slice(2).trim();
+  }
+  return t;
+}
+
+function matchExplicitQuestionLine(line: string): string | null {
+  const m = line.match(EXPLICIT_Q_LINE_RE);
+  if (!m) return null;
+  let body = (m[1] ?? "").trim();
+  body = stripEdgeBold(body);
+  // Also handle "**1. Q: foo?**" or "**Q1:** foo" where bold opened before prefix and closed at end
+  body = body.replace(/^\*{1,2}\s*/, "").replace(/\s*\*{1,2}$/, (end) => {
+    const count = body.match(/\*\*/g)?.length ?? 0;
+    return count % 2 === 1 ? "" : end;
+  });
+  return body;
+}
+
+function matchAnswerLine(line: string): { rest: string } | null {
+  const m = line.match(EXPLICIT_A_LINE_RE);
+  if (!m) return null;
+  let rest = (m[1] ?? "").trim();
+  if (rest.startsWith("**") && !rest.slice(2).includes("**")) {
+    rest = rest.slice(2).trim();
+  }
+  if (/^\*\*$/.test(rest)) rest = "";
+  return { rest };
+}
+
+function analyzeQaStructure(text: string): { explicitQCount: number; explicitACount: number } {
+  const lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  let inFence = false;
+  let inMath = false;
+  let explicitQCount = 0;
+  let explicitACount = 0;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (/^```/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    if (trimmed === "$$" || trimmed === "\\[" || trimmed === "\\\\[" || trimmed === "\\]" || trimmed === "\\\\]") {
+      if (trimmed === "$$") inMath = !inMath;
+      else inMath = trimmed === "\\[" || trimmed === "\\\\[";
+      continue;
+    }
+    if (inMath) continue;
+
+    if (matchExplicitQuestionLine(rawLine) !== null) explicitQCount += 1;
+    else if (matchAnswerLine(rawLine) !== null) explicitACount += 1;
+  }
+  return { explicitQCount, explicitACount };
+}
+
+export function looksLikeQaPaste(raw: string): boolean {
+  if (!raw || raw.trim().length < 3) return false;
+  if (/data-qa-card\s*=\s*["']true["']/i.test(raw)) return true;
+  const { explicitQCount, explicitACount } = analyzeQaStructure(raw);
+  if (explicitQCount >= 2) return true;
+  if (explicitACount >= 1) {
+    if (explicitQCount >= 1) return true;
+    // Also detect numbered / heading question + Answer:
+    const lines = raw.replace(/\r\n/g, "\n").split("\n");
+    for (const line of lines) {
+      if (NUMBERED_Q_LINE_RE.test(line) || /^\s*#{1,6}\s+\S/.test(line)) {
+        return true;
+      }
+      if (matchAnswerLine(line)) break;
+    }
+  }
+  return false;
+}
+
+function isSimpleMarkdownBody(
   raw: string,
   resolveLocalImage?: (fsPath: string) => ResolvedLocalImage | null,
 ): string {
@@ -251,6 +349,193 @@ export function markdownAndLatexToHtml(
   }
 
   return html;
+}
+
+function tryConvertRawToQaHtml(
+  raw: string,
+  resolveLocalImage?: (fsPath: string) => ResolvedLocalImage | null,
+): string | null {
+  const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (!looksLikeQaPaste(normalized)) return null;
+  if (/data-qa-card\s*=\s*["']true["']/i.test(normalized)) return null;
+
+  const lines = normalized.split("\n");
+  const { explicitQCount, explicitACount } = analyzeQaStructure(normalized);
+  const allowNumberedAsQ = explicitACount >= 1 && explicitQCount === 0;
+
+  interface ParsedQaEntry {
+    kind: "qa";
+    qLines: string[];
+    aLines: string[];
+    explicitAnswer: boolean;
+  }
+  interface NormalEntry {
+    kind: "normal";
+    lines: string[];
+  }
+  const entries: (ParsedQaEntry | NormalEntry)[] = [];
+  let normalBuf: string[] = [];
+  let currentQa: ParsedQaEntry | null = null;
+  let inAnswer = false;
+  let inFence = false;
+  let inMath = false;
+
+  const flushNormal = () => {
+    const joined = normalBuf.join("\n").trim();
+    if (joined) entries.push({ kind: "normal", lines: [...normalBuf] });
+    normalBuf = [];
+  };
+
+  const flushQa = () => {
+    if (!currentQa) return;
+    // Remove decorative trailing --- divider at end of answer
+    while (currentQa.aLines.length > 0 && /^\s*$/.test(currentQa.aLines[currentQa.aLines.length - 1])) {
+      currentQa.aLines.pop();
+    }
+    if (currentQa.aLines.length > 0 && /^\s*[-*_]{3,}\s*$/.test(currentQa.aLines[currentQa.aLines.length - 1])) {
+      currentQa.aLines.pop();
+    }
+    while (currentQa.aLines.length > 0 && /^\s*$/.test(currentQa.aLines[currentQa.aLines.length - 1])) {
+      currentQa.aLines.pop();
+    }
+    // If no explicit Answer: marker was used (e.g. "Q1. Title\n\nAnswer paragraph..."),
+    // split first paragraph/heading as Question and remaining blocks as Answer.
+    if (!currentQa.explicitAnswer && currentQa.qLines.length > 1) {
+      let splitIdx = 1;
+      // Keep first line (+ contiguous non-empty lines before first blank line) in Question
+      while (splitIdx < currentQa.qLines.length && currentQa.qLines[splitIdx].trim() !== "") {
+        splitIdx += 1;
+      }
+      currentQa.aLines = currentQa.qLines.slice(splitIdx).concat(currentQa.aLines);
+      currentQa.qLines = currentQa.qLines.slice(0, splitIdx);
+    }
+    entries.push(currentQa);
+    currentQa = null;
+    inAnswer = false;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+
+    if (/^```/.test(trimmed)) {
+      inFence = !inFence;
+      if (currentQa) {
+        (inAnswer ? currentQa.aLines : currentQa.qLines).push(rawLine);
+      } else {
+        normalBuf.push(rawLine);
+      }
+      continue;
+    }
+
+    if (!inFence && (trimmed === "$$" || trimmed === "\\[" || trimmed === "\\\\[" || trimmed === "\\]" || trimmed === "\\\\]")) {
+      if (trimmed === "$$") inMath = !inMath;
+      else inMath = trimmed === "\\[" || trimmed === "\\\\[";
+      if (currentQa) {
+        (inAnswer ? currentQa.aLines : currentQa.qLines).push(rawLine);
+      } else {
+        normalBuf.push(rawLine);
+      }
+      continue;
+    }
+
+    if (inFence || inMath) {
+      if (currentQa) {
+        (inAnswer ? currentQa.aLines : currentQa.qLines).push(rawLine);
+      } else {
+        normalBuf.push(rawLine);
+      }
+      continue;
+    }
+
+    if (currentQa && QA_END_COMMENT_RE.test(rawLine)) {
+      flushQa();
+      continue;
+    }
+
+    const explicitQ = matchExplicitQuestionLine(rawLine);
+    if (explicitQ !== null) {
+      flushNormal();
+      flushQa();
+      currentQa = {
+        kind: "qa",
+        qLines: explicitQ ? [explicitQ] : [],
+        aLines: [],
+        explicitAnswer: false,
+      };
+      inAnswer = false;
+      continue;
+    }
+
+    if (allowNumberedAsQ) {
+      const numMatch = rawLine.match(NUMBERED_Q_LINE_RE);
+      if (numMatch) {
+        flushNormal();
+        flushQa();
+        currentQa = {
+          kind: "qa",
+          qLines: [stripEdgeBold(numMatch[1])],
+          aLines: [],
+          explicitAnswer: false,
+        };
+        inAnswer = false;
+        continue;
+      }
+    }
+
+    if (currentQa && !inAnswer) {
+      const ansMatch = matchAnswerLine(rawLine);
+      if (ansMatch) {
+        currentQa.explicitAnswer = true;
+        inAnswer = true;
+        if (ansMatch.rest) currentQa.aLines.push(ansMatch.rest);
+        continue;
+      }
+    }
+
+    if (currentQa) {
+      (inAnswer ? currentQa.aLines : currentQa.qLines).push(rawLine);
+    } else {
+      normalBuf.push(rawLine);
+    }
+  }
+
+  flushNormal();
+  flushQa();
+
+  const qaCount = entries.filter((e) => e.kind === "qa").length;
+  if (qaCount === 0) return null;
+
+  const htmlParts: string[] = [];
+  for (const entry of entries) {
+    if (entry.kind === "normal") {
+      htmlParts.push(isSimpleMarkdownBody(entry.lines.join("\n"), resolveLocalImage));
+    } else {
+      const qMd = entry.qLines.join("\n").trim();
+      const aMd = entry.aLines.join("\n").trim();
+      const qHtml = qMd ? isSimpleMarkdownBody(qMd, resolveLocalImage) : "<p></p>";
+      const aHtml = aMd ? isSimpleMarkdownBody(aMd, resolveLocalImage) : "<p></p>";
+      htmlParts.push(
+        `<div data-qa-card="true">` +
+          `<div data-qa-question="true">${qHtml || "<p></p>"}</div>` +
+          `<div data-qa-answer="true">${aHtml || "<p></p>"}</div>` +
+          `</div>`,
+      );
+    }
+  }
+  return htmlParts.join("");
+}
+
+export function markdownAndLatexToHtml(
+  raw: string,
+  resolveLocalImage?: (fsPath: string) => ResolvedLocalImage | null,
+  options?: MarkdownParseOptions,
+): string {
+  if (options?.parseQaCards) {
+    const qaHtml = tryConvertRawToQaHtml(raw, resolveLocalImage);
+    if (qaHtml !== null) return qaHtml;
+  }
+  return isSimpleMarkdownBody(raw, resolveLocalImage);
 }
 
 function cleanTexForExport(raw: unknown): string {
@@ -582,6 +867,47 @@ function serializeBlocks(nodes: JSONContent[] | undefined, listDepth = 0): strin
         out.push("");
         break;
       }
+      case "qaCard": {
+        const qNode = (node.content ?? []).find((c) => c.type === "qaQuestion");
+        const aNode = (node.content ?? []).find((c) => c.type === "qaAnswer");
+
+        const qLines = serializeBlocks(qNode?.content, 0);
+        while (qLines.length > 0 && qLines[qLines.length - 1] === "") qLines.pop();
+
+        if (qLines.length > 0) {
+          const first = qLines[0];
+          const headingMatch = first.match(/^#{1,6}\s+(.*)$/);
+          const rawFirst = (headingMatch ? headingMatch[1] : first)
+            .replace(/^(?:Q\s*:\s*)+/i, "")
+            .trim();
+          const isComplexFirst =
+            first.startsWith("```") ||
+            first.startsWith("$$") ||
+            first.startsWith("|") ||
+            first.startsWith("![");
+          if (!isComplexFirst && rawFirst) {
+            out.push(`### Q: ${rawFirst}`);
+            if (qLines.length > 1) {
+              out.push("");
+              out.push(...qLines.slice(1));
+            }
+          } else {
+            out.push("### Q:", "", ...qLines);
+          }
+        } else {
+          out.push("### Q:");
+        }
+
+        out.push("", "**Answer:**", "");
+
+        const aLines = serializeBlocks(aNode?.content, 0);
+        while (aLines.length > 0 && aLines[aLines.length - 1] === "") aLines.pop();
+        if (aLines.length > 0) {
+          out.push(...aLines);
+        }
+        out.push("");
+        break;
+      }
       default:
         break;
     }
@@ -608,6 +934,15 @@ export function tiptapJsonToMarkdownWithLineMap(doc: JSONContent): {
   for (let i = 0; i < nodes.length; i++) {
     const startLine = allLines.length;
     const blockLines = serializeBlocks([nodes[i]], 0);
+    if (nodes[i]?.type === "qaCard") {
+      const nextNode = nodes[i + 1];
+      if (nextNode && nextNode.type !== "qaCard") {
+        while (blockLines.length > 0 && blockLines[blockLines.length - 1] === "") {
+          blockLines.pop();
+        }
+        blockLines.push("<!-- /qa -->", "");
+      }
+    }
     allLines.push(...blockLines);
     const endLine = Math.max(startLine, allLines.length - 1);
     blockLineRanges.push({ blockIndex: i, startLine, endLine });
