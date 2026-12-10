@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import { NodeSelection, TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
@@ -16,10 +16,13 @@ import {
   AlignLeft,
   AlignRight,
   Bold,
+  BookOpen,
   CheckSquare,
   ClipboardPaste,
   Code,
+  Code2,
   Columns,
+  Columns2,
   Columns3,
   Copy,
   FileCode2,
@@ -66,10 +69,13 @@ import {
   markdownAndLatexToHtml,
   sliceToMarkdown,
   tiptapJsonToMarkdown,
+  tiptapJsonToMarkdownWithLineMap,
+  type BlockLineRange,
 } from "../lib/markdown";
 import type { SectionType, TopicNode } from "../types";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import type { OutlineEntry } from "./KnowledgePanel";
+import { SidebarResizer } from "./SidebarResizer";
 
 const SECTION_ITEMS: { key: SectionType; label: string; icon: React.ReactNode }[] = [
   { key: "NOTES", label: "NOTES", icon: <FileText size={16} /> },
@@ -354,6 +360,16 @@ export const NoteEditorView: React.FC<Props> = ({
       ? saved
       : "NOTES";
   });
+  const [viewMode, setViewMode] = useState<"canvas" | "raw" | "split">(() => {
+    const saved = initialAppState["note_view_mode"];
+    return saved === "raw" || saved === "split" || saved === "canvas" ? saved : "canvas";
+  });
+  const [splitRatio, setSplitRatio] = useState<number>(() => {
+    const saved = Number(initialAppState["note_split_ratio"]);
+    return Number.isFinite(saved) && saved >= 0.25 && saved <= 0.75 ? saved : 0.48;
+  });
+  const [rawMarkdown, setRawMarkdown] = useState("");
+  const [rawAreaWidth, setRawAreaWidth] = useState(480);
   const [saveStatus, setSaveStatus] = useState("Saved");
   const [wordCount, setWordCount] = useState(0);
   const [showFind, setShowFind] = useState(false);
@@ -364,25 +380,64 @@ export const NoteEditorView: React.FC<Props> = ({
     null,
   );
   const columnMenuRef = useRef<HTMLDivElement | null>(null);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const rawTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const rawGutterRef = useRef<HTMLDivElement | null>(null);
+  const rawMirrorRef = useRef<HTMLDivElement | null>(null);
+  const canvasScrollRef = useRef<HTMLDivElement | null>(null);
+  const rawLineMetricsRef = useRef<{ tops: number[]; heights: number[] }>({ tops: [], heights: [] });
+  const [gutterHeights, setGutterHeights] = useState<number[]>([]);
+  const splitDragRef = useRef<{ startX: number; startRatio: number; totalW: number } | null>(null);
 
   const saveTimerRef = useRef<number | null>(null);
+  const rawApplyTimerRef = useRef<number | null>(null);
   const suppressSaveRef = useRef<boolean>(false);
+  const suppressRawSyncRef = useRef<boolean>(false);
   const isNoteLoadedRef = useRef<boolean>(false);
   const activeKeyRef = useRef<string>("");
   const activeTopicIdRef = useRef<number | null>(activeTopicId);
   const sectionRef = useRef<SectionType>(section);
+  const viewModeRef = useRef<"canvas" | "raw" | "split">(viewMode);
+  const editorRef = useRef<Editor | null>(null);
+  const blockLineRangesRef = useRef<BlockLineRange[]>([]);
+  const scrollLockRef = useRef<{ source: "raw" | "canvas" | null; timer: number | null }>({
+    source: null,
+    timer: null,
+  });
   activeTopicIdRef.current = activeTopicId;
   sectionRef.current = section;
+  viewModeRef.current = viewMode;
 
   const pendingDirtyRef = useRef<{
     topicId: number;
     section: SectionType;
     html: string;
   } | null>(null);
+  const pendingRawRef = useRef<{
+    topicId: number;
+    section: SectionType;
+    md: string;
+  } | null>(null);
 
   useEffect(() => {
     onPersistState({ active_note_section: section });
   }, [section, onPersistState]);
+
+  useEffect(() => {
+    onPersistState({ note_view_mode: viewMode });
+  }, [viewMode, onPersistState]);
+
+  useEffect(() => {
+    const ta = rawTextareaRef.current;
+    if (!ta) return;
+    const updateWidth = () => {
+      if (ta.clientWidth > 40) setRawAreaWidth(ta.clientWidth);
+    };
+    updateWidth();
+    const obs = new ResizeObserver(updateWidth);
+    obs.observe(ta);
+    return () => obs.disconnect();
+  }, [viewMode, splitRatio]);
 
   const activeTopic = activeTopicId ? topicsById.get(activeTopicId) ?? null : null;
   const isLocked = activeTopicId ? lockedIds.includes(activeTopicId) : false;
@@ -430,6 +485,12 @@ export const NoteEditorView: React.FC<Props> = ({
     [onOutlineChange],
   );
 
+  const syncMarkdownFromEditor = useCallback((ed: Editor) => {
+    const { markdown, blockLineRanges } = tiptapJsonToMarkdownWithLineMap(ed.getJSON());
+    blockLineRangesRef.current = blockLineRanges;
+    setRawMarkdown(markdown);
+  }, []);
+
   const persistEditor = useCallback(
     async (topicId: number, sec: SectionType, html: string, packNow = false) => {
       pendingDirtyRef.current = null;
@@ -446,7 +507,60 @@ export const NoteEditorView: React.FC<Props> = ({
     [],
   );
 
+  const applyRawToEditor = useCallback(
+    (topicId: number, sec: SectionType, md: string, packNow = false): string | null => {
+      if (rawApplyTimerRef.current) {
+        window.clearTimeout(rawApplyTimerRef.current);
+        rawApplyTimerRef.current = null;
+      }
+      pendingRawRef.current = null;
+      const ed = editorRef.current;
+      if (!ed || ed.isDestroyed || activeKeyRef.current !== `${topicId}:${sec}`) {
+        return null;
+      }
+      const parsedHtml = markdownAndLatexToHtml(md, resolvePasteImage) || "<p></p>";
+      suppressRawSyncRef.current = true;
+      suppressSaveRef.current = true;
+      try {
+        ed.commands.setContent(parsedHtml, false);
+      } finally {
+        suppressSaveRef.current = false;
+        suppressRawSyncRef.current = false;
+      }
+
+      const plain = ed.getText();
+      const wc = plain.trim() ? plain.trim().split(/\s+/).length : 0;
+      setWordCount(wc);
+      extractOutline(ed.state.doc);
+      blockLineRangesRef.current = tiptapJsonToMarkdownWithLineMap(ed.getJSON()).blockLineRanges;
+
+      const html = ed.getHTML();
+      if (packNow) {
+        return html;
+      }
+      pendingDirtyRef.current = { topicId, section: sec, html };
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => {
+        persistEditor(topicId, sec, html);
+      }, 450);
+      return html;
+    },
+    [extractOutline, persistEditor],
+  );
+
   const flushPendingSave = useCallback(async () => {
+    if (rawApplyTimerRef.current) {
+      window.clearTimeout(rawApplyTimerRef.current);
+      rawApplyTimerRef.current = null;
+    }
+    const r = pendingRawRef.current;
+    if (r) {
+      const html = applyRawToEditor(r.topicId, r.section, r.md, true);
+      if (html !== null) {
+        await persistEditor(r.topicId, r.section, html, true);
+        return;
+      }
+    }
     if (saveTimerRef.current) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -457,7 +571,7 @@ export const NoteEditorView: React.FC<Props> = ({
     } else {
       await api.flushVault().catch(() => {});
     }
-  }, [persistEditor]);
+  }, [applyRawToEditor, persistEditor]);
 
   useEffect(() => {
     return registerFlush(flushPendingSave);
@@ -602,12 +716,16 @@ export const NoteEditorView: React.FC<Props> = ({
       setSaveStatus("Typing...");
 
       pendingDirtyRef.current = { topicId: tId, section: sec, html };
+      if (!suppressRawSyncRef.current) {
+        syncMarkdownFromEditor(ed);
+      }
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
         persistEditor(tId, sec, html);
       }, 450);
     },
   });
+  editorRef.current = editor;
 
   useEffect(() => {
     if (!editor) return;
@@ -657,6 +775,7 @@ export const NoteEditorView: React.FC<Props> = ({
           editor.commands.setContent(contentToLoad, false);
           suppressSaveRef.current = false;
           isNoteLoadedRef.current = true;
+          syncMarkdownFromEditor(editor);
 
           const plain = editor.getText();
           const wc = plain.trim() ? plain.trim().split(/\s+/).length : 0;
@@ -669,7 +788,7 @@ export const NoteEditorView: React.FC<Props> = ({
           setSaveStatus("Error loading");
         });
     });
-  }, [activeTopicId, section, editor, extractOutline, onOutlineChange, flushPendingSave]);
+  }, [activeTopicId, section, editor, extractOutline, onOutlineChange, flushPendingSave, syncMarkdownFromEditor]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -682,15 +801,29 @@ export const NoteEditorView: React.FC<Props> = ({
           inp?.focus();
           inp?.select();
         }, 30);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "m") {
+        if (!activeTopicId) return;
+        e.preventDefault();
+        setViewMode((prev) => {
+          const next = prev === "split" ? "canvas" : "split";
+          if (editor && next !== "canvas") syncMarkdownFromEditor(editor);
+          return next;
+        });
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         if (!activeTopicId || !editor) return;
         e.preventDefault();
-        persistEditor(activeTopicId, section, editor.getHTML(), true);
+        if (pendingRawRef.current) {
+          const r = pendingRawRef.current;
+          const html = applyRawToEditor(r.topicId, r.section, r.md, true);
+          if (html !== null) persistEditor(r.topicId, r.section, html, true);
+        } else {
+          persistEditor(activeTopicId, section, editor.getHTML(), true);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeTopicId, editor, section, persistEditor]);
+  }, [activeTopicId, editor, section, persistEditor, applyRawToEditor, syncMarkdownFromEditor]);
 
   const breadcrumbNodes = useMemo(() => {
     const parts: TopicNode[] = [];
@@ -1595,6 +1728,195 @@ ${body}
     setCtxMenu({ x: e.clientX, y: e.clientY, items });
   };
 
+  const RAW_LINE_HEIGHT = 22;
+  const rawLines = useMemo(() => rawMarkdown.split("\n"), [rawMarkdown]);
+
+  useLayoutEffect(() => {
+    const mirror = rawMirrorRef.current;
+    if (!mirror || viewMode === "canvas") return;
+    const children = Array.from(mirror.children) as HTMLElement[];
+    const tops: number[] = [];
+    const heights: number[] = [];
+    for (let i = 0; i < children.length; i++) {
+      const el = children[i];
+      tops.push(Math.max(0, el.offsetTop - 16));
+      heights.push(Math.max(RAW_LINE_HEIGHT, el.getBoundingClientRect().height));
+    }
+    rawLineMetricsRef.current = { tops, heights };
+    setGutterHeights(heights);
+  }, [rawLines, rawAreaWidth, viewMode]);
+
+  const acquireScrollLock = useCallback((src: "raw" | "canvas") => {
+    scrollLockRef.current.source = src;
+    if (scrollLockRef.current.timer) {
+      window.clearTimeout(scrollLockRef.current.timer);
+    }
+    scrollLockRef.current.timer = window.setTimeout(() => {
+      scrollLockRef.current.source = null;
+      scrollLockRef.current.timer = null;
+    }, 100);
+  }, []);
+
+  const buildScrollAnchors = useCallback(() => {
+    const ta = rawTextareaRef.current;
+    const canvas = canvasScrollRef.current;
+    if (!ta || !canvas) return null;
+    const maxRaw = Math.max(0, ta.scrollHeight - ta.clientHeight);
+    const maxCanvas = Math.max(0, canvas.scrollHeight - canvas.clientHeight);
+    if (maxRaw <= 1 || maxCanvas <= 1) return { anchors: [{ rawY: 0, canvasY: 0 }], maxRaw, maxCanvas };
+
+    const pm = canvas.querySelector(".ProseMirror");
+    const pmChildren = pm ? (Array.from(pm.children) as HTMLElement[]) : [];
+    const canvasRect = canvas.getBoundingClientRect();
+    const ranges = blockLineRangesRef.current;
+    const topPxByLine = rawLineMetricsRef.current.tops;
+
+    const anchors: Array<{ rawY: number; canvasY: number }> = [{ rawY: 0, canvasY: 0 }];
+    for (let i = 0; i < ranges.length && i < pmChildren.length; i++) {
+      const r = ranges[i];
+      const rawY = Math.min(maxRaw, Math.max(0, topPxByLine[r.startLine] ?? 0));
+      const elRect = pmChildren[i].getBoundingClientRect();
+      const canvasY = Math.min(
+        maxCanvas,
+        Math.max(0, elRect.top - canvasRect.top + canvas.scrollTop - 16),
+      );
+      const prev = anchors[anchors.length - 1];
+      if (rawY > prev.rawY && canvasY > prev.canvasY) {
+        anchors.push({ rawY, canvasY });
+      }
+    }
+    const last = anchors[anchors.length - 1];
+    if (last.rawY < maxRaw || last.canvasY < maxCanvas) {
+      anchors.push({ rawY: maxRaw, canvasY: maxCanvas });
+    }
+    return { anchors, maxRaw, maxCanvas };
+  }, []);
+
+  const handleRawScroll = useCallback(() => {
+    const ta = rawTextareaRef.current;
+    if (!ta) return;
+    if (rawGutterRef.current) {
+      rawGutterRef.current.scrollTop = ta.scrollTop;
+    }
+    if (viewModeRef.current !== "split" || scrollLockRef.current.source === "canvas") return;
+    const canvas = canvasScrollRef.current;
+    const info = buildScrollAnchors();
+    if (!canvas || !info || info.maxRaw <= 0 || info.maxCanvas <= 0) return;
+
+    acquireScrollLock("raw");
+    const y = ta.scrollTop;
+    if (y <= 1) {
+      canvas.scrollTop = 0;
+      return;
+    }
+    if (y >= info.maxRaw - 1) {
+      canvas.scrollTop = info.maxCanvas;
+      return;
+    }
+    const { anchors } = info;
+    for (let i = 0; i < anchors.length - 1; i++) {
+      const a = anchors[i];
+      const b = anchors[i + 1];
+      if (y >= a.rawY && y <= b.rawY) {
+        const span = b.rawY - a.rawY;
+        const t = span > 0 ? (y - a.rawY) / span : 0;
+        canvas.scrollTop = a.canvasY + t * (b.canvasY - a.canvasY);
+        return;
+      }
+    }
+  }, [acquireScrollLock, buildScrollAnchors]);
+
+  const handleCanvasScroll = useCallback(() => {
+    if (viewModeRef.current !== "split" || scrollLockRef.current.source === "raw") return;
+    const ta = rawTextareaRef.current;
+    const canvas = canvasScrollRef.current;
+    const info = buildScrollAnchors();
+    if (!ta || !canvas || !info || info.maxRaw <= 0 || info.maxCanvas <= 0) return;
+
+    acquireScrollLock("canvas");
+    const y = canvas.scrollTop;
+    let nextRawY = 0;
+    if (y <= 1) {
+      nextRawY = 0;
+    } else if (y >= info.maxCanvas - 1) {
+      nextRawY = info.maxRaw;
+    } else {
+      const { anchors } = info;
+      for (let i = 0; i < anchors.length - 1; i++) {
+        const a = anchors[i];
+        const b = anchors[i + 1];
+        if (y >= a.canvasY && y <= b.canvasY) {
+          const span = b.canvasY - a.canvasY;
+          const t = span > 0 ? (y - a.canvasY) / span : 0;
+          nextRawY = a.rawY + t * (b.rawY - a.rawY);
+          break;
+        }
+      }
+    }
+    ta.scrollTop = nextRawY;
+    if (rawGutterRef.current) {
+      rawGutterRef.current.scrollTop = ta.scrollTop;
+    }
+  }, [acquireScrollLock, buildScrollAnchors]);
+
+  const handleRawMarkdownChange = useCallback(
+    (nextMd: string) => {
+      setRawMarkdown(nextMd);
+      const tId = activeTopicIdRef.current;
+      const sec = sectionRef.current;
+      if (!tId || !isNoteLoadedRef.current || isLocked) return;
+      setSaveStatus("Typing...");
+      pendingRawRef.current = { topicId: tId, section: sec, md: nextMd };
+      if (rawApplyTimerRef.current) window.clearTimeout(rawApplyTimerRef.current);
+      rawApplyTimerRef.current = window.setTimeout(() => {
+        applyRawToEditor(tId, sec, nextMd, false);
+      }, 180);
+    },
+    [applyRawToEditor, isLocked],
+  );
+
+  const handleSetViewMode = useCallback(
+    (mode: "canvas" | "raw" | "split") => {
+      if (pendingRawRef.current) {
+        const r = pendingRawRef.current;
+        applyRawToEditor(r.topicId, r.section, r.md, false);
+      } else if (editor && mode !== "canvas") {
+        syncMarkdownFromEditor(editor);
+      }
+      setViewMode(mode);
+    },
+    [applyRawToEditor, editor, syncMarkdownFromEditor],
+  );
+
+  const handleSplitDragStart = useCallback(
+    (clientX: number) => {
+      const totalW = splitContainerRef.current?.getBoundingClientRect().width || 900;
+      splitDragRef.current = { startX: clientX, startRatio: splitRatio, totalW };
+    },
+    [splitRatio],
+  );
+  const handleSplitDragMove = useCallback((clientX: number) => {
+    const drag = splitDragRef.current;
+    if (!drag || drag.totalW <= 0) return;
+    const next = Math.max(0.25, Math.min(0.75, drag.startRatio + (clientX - drag.startX) / drag.totalW));
+    setSplitRatio(next);
+  }, []);
+  const handleSplitDragEnd = useCallback(
+    (clientX?: number) => {
+      const drag = splitDragRef.current;
+      splitDragRef.current = null;
+      if (drag && drag.totalW > 0 && typeof clientX === "number") {
+        const finalR = Math.max(
+          0.25,
+          Math.min(0.75, drag.startRatio + (clientX - drag.startX) / drag.totalW),
+        );
+        setSplitRatio(finalR);
+        onPersistState({ note_split_ratio: String(finalR.toFixed(3)) });
+      }
+    },
+    [onPersistState],
+  );
+
   return (
     <div
       style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", backgroundColor: "#121212" }}
@@ -1658,71 +1980,161 @@ ${body}
           backgroundColor: "#121212",
           display: "flex",
           alignItems: "center",
-          overflowX: "auto",
           padding: 0,
           flexShrink: 0,
         }}
       >
-        {openTabIds.map((id) => {
-          const t = topicsById.get(id);
-          if (!t) return null;
-          const active = id === activeTopicId;
-          const pinned = pinnedIds.includes(id);
-          const locked = lockedIds.includes(id);
-          return (
-            <div
-              key={id}
-              onClick={() => onSelectTopic(id)}
-              onContextMenu={(e) => openTabContextMenu(e, id)}
+        <div
+          style={{
+            flex: 1,
+            minWidth: 0,
+            height: 36,
+            display: "flex",
+            alignItems: "center",
+            overflowX: "auto",
+          }}
+        >
+          {openTabIds.map((id) => {
+            const t = topicsById.get(id);
+            if (!t) return null;
+            const active = id === activeTopicId;
+            const pinned = pinnedIds.includes(id);
+            const locked = lockedIds.includes(id);
+            return (
+              <div
+                key={id}
+                onClick={() => onSelectTopic(id)}
+                onContextMenu={(e) => openTabContextMenu(e, id)}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  height: 36,
+                  padding: "0 8px 0 12px",
+                  backgroundColor: active ? "#2D2036" : "#121212",
+                  borderRight: "1px solid #2a2a2a",
+                  color: active ? "#B48EAD" : "#FFFFFF",
+                  cursor: "pointer",
+                  fontSize: 13,
+                  fontWeight: active ? 600 : 400,
+                  minWidth: 100,
+                  maxWidth: 200,
+                  flexShrink: 0,
+                  position: "relative",
+                }}
+              >
+                {pinned && <Pin size={11} style={{ color: "#b48ead", flexShrink: 0 }} />}
+                {locked && <Lock size={11} style={{ color: "#ebcb8b", flexShrink: 0 }} />}
+                <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {t.name}
+                </span>
+                {!pinned && (
+                  <button
+                    className="icon-hover-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseTab(id);
+                    }}
+                    style={{
+                      width: 18,
+                      height: 18,
+                      border: "none",
+                      background: "transparent",
+                      color: "#777777",
+                      cursor: "pointer",
+                      padding: 0,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* VS Code-style Editor Mode Buttons (Canvas Preview / Raw Markdown / Split View) */}
+        {activeTopic && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 3,
+              padding: "0 10px",
+              height: 36,
+              borderLeft: "1px solid #222222",
+              flexShrink: 0,
+              backgroundColor: "#121212",
+            }}
+          >
+            <button
+              type="button"
+              className={`icon-hover-btn${viewMode === "canvas" ? " icon-hover-btn--active" : ""}`}
+              title="Canvas Preview"
+              aria-pressed={viewMode === "canvas"}
+              onClick={() => handleSetViewMode("canvas")}
               style={{
-                display: "flex",
+                width: 26,
+                height: 24,
+                borderRadius: 4,
+                border: viewMode === "canvas" ? "1px solid rgba(180,142,173,0.45)" : "1px solid transparent",
+                backgroundColor: viewMode === "canvas" ? "#2D2036" : "transparent",
+                color: viewMode === "canvas" ? "#B48EAD" : "#8E8E93",
+                display: "inline-flex",
                 alignItems: "center",
-                gap: 6,
-                height: 36,
-                padding: "0 8px 0 12px",
-                backgroundColor: active ? "#2D2036" : "#121212",
-                borderRight: "1px solid #2a2a2a",
-                color: active ? "#B48EAD" : "#FFFFFF",
+                justifyContent: "center",
                 cursor: "pointer",
-                fontSize: 13,
-                fontWeight: active ? 600 : 400,
-                minWidth: 100,
-                maxWidth: 200,
-                flexShrink: 0,
-                position: "relative",
               }}
             >
-              {pinned && <Pin size={11} style={{ color: "#b48ead", flexShrink: 0 }} />}
-              {locked && <Lock size={11} style={{ color: "#ebcb8b", flexShrink: 0 }} />}
-              <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {t.name}
-              </span>
-              {!pinned && (
-                <button
-                  className="icon-hover-btn"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCloseTab(id);
-                  }}
-                  style={{
-                    width: 18,
-                    height: 18,
-                    border: "none",
-                    background: "transparent",
-                    color: "#777777",
-                    cursor: "pointer",
-                    padding: 0,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <X size={12} />
-                </button>
-              )}
-            </div>
-          );
-        })}
+              <BookOpen size={14} />
+            </button>
+            <button
+              type="button"
+              className={`icon-hover-btn${viewMode === "raw" ? " icon-hover-btn--active" : ""}`}
+              title="Raw Markdown Code"
+              aria-pressed={viewMode === "raw"}
+              onClick={() => handleSetViewMode("raw")}
+              style={{
+                width: 26,
+                height: 24,
+                borderRadius: 4,
+                border: viewMode === "raw" ? "1px solid rgba(180,142,173,0.45)" : "1px solid transparent",
+                backgroundColor: viewMode === "raw" ? "#2D2036" : "transparent",
+                color: viewMode === "raw" ? "#B48EAD" : "#8E8E93",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+              }}
+            >
+              <Code2 size={14} />
+            </button>
+            <button
+              type="button"
+              className={`icon-hover-btn${viewMode === "split" ? " icon-hover-btn--active" : ""}`}
+              title="Split Screen: Canvas Preview + Raw Markdown (Ctrl+Shift+M)"
+              aria-pressed={viewMode === "split"}
+              onClick={() => handleSetViewMode("split")}
+              style={{
+                width: 26,
+                height: 24,
+                borderRadius: 4,
+                border: viewMode === "split" ? "1px solid rgba(180,142,173,0.45)" : "1px solid transparent",
+                backgroundColor: viewMode === "split" ? "#2D2036" : "transparent",
+                color: viewMode === "split" ? "#B48EAD" : "#8E8E93",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+              }}
+            >
+              <Columns2 size={14} />
+            </button>
+          </div>
+        )}
       </div>
 
       {!activeTopic ? (
@@ -1749,7 +2161,8 @@ ${body}
         </div>
       ) : (
         <>
-          {/* Single Compact Formatting Toolbar (matching original editor.py) */}
+          {/* Single Compact Formatting Toolbar (hidden in raw-only mode) */}
+          {viewMode !== "raw" && (
           <div
             style={{
               padding: "10px 10px 10px 58px",
@@ -1980,6 +2393,7 @@ ${body}
               <ImageIcon size={14} />
             </ToolBtn>
           </div>
+          )}
 
           {/* Lower Horizontal Area: Left SectionMenu Rail (50px) + Editor Canvas */}
           <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
@@ -2211,29 +2625,249 @@ ${body}
             </div>
           )}
 
-          {/* Main Scrollable Document Canvas */}
+          {/* Editor / Split Area: Canvas Preview (Left) + Raw Markdown (Right) */}
           <div
-            onMouseDownCapture={handleCanvasEmptySpaceMouseDown}
-            onContextMenu={openCanvasContextMenu}
-            style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "12px 36px 24px 36px" }}
+            ref={splitContainerRef}
+            style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "row", overflow: "hidden" }}
           >
-            <div style={{ width: "100%" }}>
-              {/* Topic Title */}
-              <div style={{ marginTop: 10, marginBottom: 8 }}>
-                <h1
+            {/* Left/Full Pane: Scrollable Document Canvas */}
+            <div
+              style={{
+                width: viewMode === "split" ? `${Math.round(splitRatio * 1000) / 10}%` : undefined,
+                flex: viewMode === "split" ? undefined : 1,
+                flexShrink: viewMode === "split" ? 0 : undefined,
+                minWidth: 0,
+                minHeight: 0,
+                display: viewMode === "raw" ? "none" : "flex",
+                flexDirection: "column",
+                borderRight: viewMode === "split" ? "1px solid #222222" : "none",
+                overflow: "hidden",
+              }}
+            >
+              {viewMode === "split" && (
+                <div
                   style={{
-                    margin: 0,
-                    fontSize: 28,
-                    fontWeight: 700,
-                    color: "#ffffff",
+                    height: 28,
+                    padding: "0 14px",
+                    backgroundColor: "#171717",
+                    borderBottom: "1px solid #242424",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexShrink: 0,
+                    fontSize: 10.5,
                   }}
                 >
-                  {activeTopic.name}
-                </h1>
-              </div>
+                  <span style={{ color: "#B48EAD", fontWeight: 700, letterSpacing: 0.6 }}>
+                    CANVAS PREVIEW
+                  </span>
+                  <span style={{ color: "#666666" }}>Synchronized</span>
+                </div>
+              )}
+              <div
+                ref={canvasScrollRef}
+                onScroll={handleCanvasScroll}
+                onMouseDownCapture={handleCanvasEmptySpaceMouseDown}
+                onContextMenu={openCanvasContextMenu}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  minHeight: 0,
+                  overflowY: "auto",
+                  padding: viewMode === "split" ? "12px 24px 24px 28px" : "12px 36px 24px 36px",
+                }}
+              >
+                <div style={{ width: "100%" }}>
+                  {/* Topic Title */}
+                  <div style={{ marginTop: 10, marginBottom: 8 }}>
+                    <h1
+                      style={{
+                        margin: 0,
+                        fontSize: 28,
+                        fontWeight: 700,
+                        color: "#ffffff",
+                      }}
+                    >
+                      {activeTopic.name}
+                    </h1>
+                  </div>
 
-              <EditorContent editor={editor} />
+                  <EditorContent editor={editor} />
+                </div>
+              </div>
             </div>
+
+            {viewMode === "split" && (
+              <SidebarResizer
+                onDragStart={handleSplitDragStart}
+                onDragMove={handleSplitDragMove}
+                onDragEnd={handleSplitDragEnd}
+                title="Drag to resize Canvas / Markdown split"
+              />
+            )}
+
+            {/* Right/Full Pane: Raw Markdown Editor */}
+            {viewMode !== "canvas" && (
+              <div
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  height: "100%",
+                  display: "flex",
+                  flexDirection: "column",
+                  backgroundColor: "#141414",
+                  overflow: "hidden",
+                }}
+              >
+                <div
+                  style={{
+                    height: 28,
+                    padding: "0 12px",
+                    backgroundColor: "#171717",
+                    borderBottom: "1px solid #242424",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexShrink: 0,
+                    fontSize: 10.5,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <span style={{ color: "#B48EAD", fontWeight: 700, letterSpacing: 0.6 }}>
+                      RAW MARKDOWN
+                    </span>
+                    <span style={{ color: "#666666" }}>
+                      {isLocked ? "Read-only (Locked)" : "Live 2-way sync"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="icon-hover-btn"
+                    title="Copy Raw Markdown"
+                    onClick={() => navigator.clipboard.writeText(rawMarkdown).catch(() => {})}
+                    style={{
+                      height: 20,
+                      padding: "0 7px",
+                      borderRadius: 4,
+                      border: "1px solid #2c2c2c",
+                      background: "#1f1f1f",
+                      color: "#cccccc",
+                      fontSize: 10.5,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 4,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <Copy size={11} /> Copy
+                  </button>
+                </div>
+
+                <div style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden", backgroundColor: "#141414", position: "relative" }}>
+                  <div
+                    ref={rawGutterRef}
+                    aria-hidden="true"
+                    style={{
+                      width: 44,
+                      flexShrink: 0,
+                      overflow: "hidden",
+                      backgroundColor: "#141414",
+                      borderRight: "1px solid #202020",
+                      paddingTop: 16,
+                      paddingBottom: 24,
+                      textAlign: "right",
+                      fontFamily: "'Cascadia Code', Consolas, 'Courier New', monospace",
+                      fontSize: 12,
+                      lineHeight: `${RAW_LINE_HEIGHT}px`,
+                      color: "#525252",
+                      userSelect: "none",
+                    }}
+                  >
+                    {rawLines.map((_, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          height: gutterHeights[idx] ?? RAW_LINE_HEIGHT,
+                          paddingRight: 10,
+                          boxSizing: "border-box",
+                        }}
+                      >
+                        {idx + 1}
+                      </div>
+                    ))}
+                  </div>
+
+                  <div style={{ flex: 1, minWidth: 0, height: "100%", position: "relative", overflow: "hidden" }}>
+                    <div
+                      ref={rawMirrorRef}
+                      aria-hidden="true"
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        width: rawAreaWidth,
+                        visibility: "hidden",
+                        pointerEvents: "none",
+                        zIndex: -1,
+                        padding: "16px 18px 24px 12px",
+                        fontFamily: "'Cascadia Code', Consolas, 'Courier New', monospace",
+                        fontSize: 13,
+                        lineHeight: `${RAW_LINE_HEIGHT}px`,
+                        whiteSpace: "pre-wrap",
+                        overflowWrap: "break-word",
+                        boxSizing: "border-box",
+                      }}
+                    >
+                      {rawLines.map((ln, idx) => (
+                        <div key={idx}>{ln || "\u200b"}</div>
+                      ))}
+                    </div>
+
+                    <textarea
+                      ref={rawTextareaRef}
+                      value={rawMarkdown}
+                      readOnly={isLocked}
+                      spellCheck={false}
+                      aria-label="Raw Markdown Editor"
+                      onChange={(e) => handleRawMarkdownChange(e.target.value)}
+                      onScroll={handleRawScroll}
+                      onKeyDown={(e) => {
+                        if (e.key === "Tab" && !isLocked) {
+                          e.preventDefault();
+                          const ta = e.currentTarget;
+                          const start = ta.selectionStart;
+                          const end = ta.selectionEnd;
+                          const next = rawMarkdown.slice(0, start) + "  " + rawMarkdown.slice(end);
+                          handleRawMarkdownChange(next);
+                          window.requestAnimationFrame(() => {
+                            ta.selectionStart = start + 2;
+                            ta.selectionEnd = start + 2;
+                          });
+                        }
+                      }}
+                      placeholder="Write Markdown & LaTeX ($...$ / $$...$$)..."
+                      style={{
+                        width: "100%",
+                        height: "100%",
+                        border: "none",
+                        outline: "none",
+                        resize: "none",
+                        backgroundColor: "#141414",
+                        color: "#e6e6e6",
+                        padding: "16px 18px 24px 12px",
+                        fontFamily: "'Cascadia Code', Consolas, 'Courier New', monospace",
+                        fontSize: 13,
+                        lineHeight: `${RAW_LINE_HEIGHT}px`,
+                        whiteSpace: "pre-wrap",
+                        overflowWrap: "break-word",
+                        overflowY: "auto",
+                        boxSizing: "border-box",
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Bottom Status Row (matching original editor.py) */}

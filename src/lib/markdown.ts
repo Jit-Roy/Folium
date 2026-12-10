@@ -591,12 +591,37 @@ function serializeBlocks(nodes: JSONContent[] | undefined, listDepth = 0): strin
   return out;
 }
 
-export function tiptapJsonToMarkdown(doc: JSONContent): string {
-  const lines = serializeBlocks(doc.content, 0);
-  while (lines.length > 0 && lines[lines.length - 1] === "") {
-    lines.pop();
+export interface BlockLineRange {
+  blockIndex: number;
+  startLine: number;
+  endLine: number;
+}
+
+export function tiptapJsonToMarkdownWithLineMap(doc: JSONContent): {
+  markdown: string;
+  blockLineRanges: BlockLineRange[];
+} {
+  const nodes = doc.content ?? [];
+  const allLines: string[] = [];
+  const blockLineRanges: BlockLineRange[] = [];
+
+  for (let i = 0; i < nodes.length; i++) {
+    const startLine = allLines.length;
+    const blockLines = serializeBlocks([nodes[i]], 0);
+    allLines.push(...blockLines);
+    const endLine = Math.max(startLine, allLines.length - 1);
+    blockLineRanges.push({ blockIndex: i, startLine, endLine });
   }
-  return lines.length ? lines.join("\n") + "\n" : "";
+
+  while (allLines.length > 0 && allLines[allLines.length - 1] === "") {
+    allLines.pop();
+  }
+  const markdown = allLines.length ? allLines.join("\n") + "\n" : "";
+  return { markdown, blockLineRanges };
+}
+
+export function tiptapJsonToMarkdown(doc: JSONContent): string {
+  return tiptapJsonToMarkdownWithLineMap(doc).markdown;
 }
 
 export function sliceToMarkdown(slice: {
