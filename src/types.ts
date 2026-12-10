@@ -1,5 +1,11 @@
 export type SectionType = "NOTES" | "QUESTIONS" | "RESOURCES" | "SUB TOPICS";
 
+export type StudyCapableSection = "NOTES" | "QUESTIONS";
+
+export type StorageSectionType = SectionType | "NOTES_STUDY" | "QUESTIONS_STUDY";
+
+export type CopyMode = "master" | "study";
+
 export type PanelKey = "notes" | "recent_tasks" | "journal";
 
 export interface TopicNode {
@@ -24,7 +30,7 @@ export interface TopicsTreeResponse {
 export interface NoteData {
   id: number | null;
   topic_id: number;
-  section_type: SectionType;
+  section_type: StorageSectionType;
   content: string;
   tags: string[];
 }

@@ -41,6 +41,7 @@ import {
   Pin,
   Plus,
   Quote,
+  RotateCcw,
   Rows,
   Scissors,
   Search,
@@ -72,7 +73,13 @@ import {
   tiptapJsonToMarkdownWithLineMap,
   type BlockLineRange,
 } from "../lib/markdown";
-import type { SectionType, TopicNode } from "../types";
+import type {
+  CopyMode,
+  SectionType,
+  StorageSectionType,
+  StudyCapableSection,
+  TopicNode,
+} from "../types";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import type { OutlineEntry } from "./KnowledgePanel";
 import { SidebarResizer } from "./SidebarResizer";
@@ -360,6 +367,12 @@ export const NoteEditorView: React.FC<Props> = ({
       ? saved
       : "NOTES";
   });
+  const [copyModeBySection, setCopyModeBySection] = useState<
+    Record<StudyCapableSection, CopyMode>
+  >(() => ({
+    NOTES: initialAppState["study_mode_NOTES"] === "study" ? "study" : "master",
+    QUESTIONS: initialAppState["study_mode_QUESTIONS"] === "study" ? "study" : "master",
+  }));
   const [viewMode, setViewMode] = useState<"canvas" | "raw" | "split">(() => {
     const saved = initialAppState["note_view_mode"];
     return saved === "raw" || saved === "split" || saved === "canvas" ? saved : "canvas";
@@ -402,6 +415,11 @@ export const NoteEditorView: React.FC<Props> = ({
   const activeKeyRef = useRef<string>("");
   const activeTopicIdRef = useRef<number | null>(activeTopicId);
   const sectionRef = useRef<SectionType>(section);
+  const supportsStudyCopy = section === "NOTES" || section === "QUESTIONS";
+  const activeCopyMode: CopyMode = supportsStudyCopy ? copyModeBySection[section] : "master";
+  const effectiveSection: StorageSectionType =
+    supportsStudyCopy && activeCopyMode === "study" ? `${section}_STUDY` : section;
+  const effectiveSectionRef = useRef<StorageSectionType>(effectiveSection);
   const viewModeRef = useRef<"canvas" | "raw" | "split">(viewMode);
   const editorRef = useRef<Editor | null>(null);
   const blockLineRangesRef = useRef<BlockLineRange[]>([]);
@@ -411,22 +429,30 @@ export const NoteEditorView: React.FC<Props> = ({
   });
   activeTopicIdRef.current = activeTopicId;
   sectionRef.current = section;
+  effectiveSectionRef.current = effectiveSection;
   viewModeRef.current = viewMode;
 
   const pendingDirtyRef = useRef<{
     topicId: number;
-    section: SectionType;
+    section: StorageSectionType;
     html?: string;
   } | null>(null);
   const pendingRawRef = useRef<{
     topicId: number;
-    section: SectionType;
+    section: StorageSectionType;
     md: string;
   } | null>(null);
 
   useEffect(() => {
     onPersistState({ active_note_section: section });
   }, [section, onPersistState]);
+
+  useEffect(() => {
+    onPersistState({
+      study_mode_NOTES: copyModeBySection.NOTES,
+      study_mode_QUESTIONS: copyModeBySection.QUESTIONS,
+    });
+  }, [copyModeBySection, onPersistState]);
 
   useEffect(() => {
     onPersistState({ note_view_mode: viewMode });
@@ -502,7 +528,7 @@ export const NoteEditorView: React.FC<Props> = ({
   }, []);
 
   const persistEditor = useCallback(
-    async (topicId: number, sec: SectionType, html: string, packNow = false) => {
+    async (topicId: number, sec: StorageSectionType, html: string, packNow = false) => {
       pendingDirtyRef.current = null;
       try {
         await api.saveNote(topicId, sec, html, packNow);
@@ -519,7 +545,7 @@ export const NoteEditorView: React.FC<Props> = ({
   );
 
   const applyRawToEditor = useCallback(
-    (topicId: number, sec: SectionType, md: string, packNow = false): string | null => {
+    (topicId: number, sec: StorageSectionType, md: string, packNow = false): string | null => {
       if (rawApplyTimerRef.current) {
         window.clearTimeout(rawApplyTimerRef.current);
         rawApplyTimerRef.current = null;
@@ -579,6 +605,11 @@ export const NoteEditorView: React.FC<Props> = ({
         await persistEditor(r.topicId, r.section, html, true);
         return;
       }
+      // If activeKeyRef already changed before flush ran, convert pending raw markdown directly
+      pendingRawRef.current = null;
+      const fallbackHtml = markdownAndLatexToHtml(r.md, resolvePasteImage) || "<p></p>";
+      await persistEditor(r.topicId, r.section, fallbackHtml, true);
+      return;
     }
     if (saveTimerRef.current) {
       window.clearTimeout(saveTimerRef.current);
@@ -734,7 +765,7 @@ export const NoteEditorView: React.FC<Props> = ({
         return;
       }
       const tId = activeTopicIdRef.current;
-      const sec = sectionRef.current;
+      const sec = effectiveSectionRef.current;
       setSaveStatus("Typing...");
 
       pendingDirtyRef.current = { topicId: tId, section: sec };
@@ -804,43 +835,132 @@ export const NoteEditorView: React.FC<Props> = ({
       onOutlineChange([]);
       return;
     }
-    const key = `${activeTopicId}:${section}`;
+    // Snapshot unsaved editor HTML before updating activeKeyRef so rapid switching never drops edits
+    if (
+      pendingDirtyRef.current &&
+      !pendingDirtyRef.current.html &&
+      !editor.isDestroyed &&
+      activeKeyRef.current === `${pendingDirtyRef.current.topicId}:${pendingDirtyRef.current.section}`
+    ) {
+      pendingDirtyRef.current.html = editor.getHTML();
+    }
+
+    const targetTopicId = activeTopicId;
+    const targetStorageSection = effectiveSection;
+    const isStudyTarget = targetStorageSection.endsWith("_STUDY");
+    const masterBaseSection = (
+      isStudyTarget ? targetStorageSection.replace(/_STUDY$/, "") : targetStorageSection
+    ) as SectionType;
+    const key = `${targetTopicId}:${targetStorageSection}`;
     activeKeyRef.current = key;
     isNoteLoadedRef.current = false;
     setSaveStatus("Loading...");
 
-    flushPendingSave().then(() => {
-      api
-        .getNote(activeTopicId, section)
-        .then((loaded) => {
-          if (activeKeyRef.current !== key) return;
-          suppressSaveRef.current = true;
-          const raw = loaded?.content ?? "";
-          const contentToLoad =
-            raw && !raw.trim().startsWith("<") && looksLikeMarkdownOrMath(raw)
-              ? markdownAndLatexToHtml(raw, resolvePasteImage)
-              : hydrateHtmlImages(raw) || "<p></p>";
-          editor.commands.setContent(contentToLoad, false);
-          suppressSaveRef.current = false;
-          isNoteLoadedRef.current = true;
-          if (viewModeRef.current === "canvas") {
-            markdownStaleRef.current = true;
-          } else {
-            syncMarkdownFromEditor(editor);
-          }
+    flushPendingSave().then(async () => {
+      try {
+        if (activeKeyRef.current !== key) return;
+        const loaded = await api.getNote(targetTopicId, targetStorageSection);
+        if (activeKeyRef.current !== key) return;
 
-          const plain = editor.getText();
-          const wc = plain.trim() ? plain.trim().split(/\s+/).length : 0;
-          setWordCount(wc);
-          extractOutline(editor.state.doc);
-          setSaveStatus("Saved");
-        })
-        .catch((err) => {
-          console.error("Failed to load note:", err);
-          setSaveStatus("Error loading");
-        });
+        let raw = loaded?.content ?? "";
+        // First-time Study Copy initialization: only when Study Copy has never been created yet
+        // (id === null and empty) AND Master actually contains content.
+        if (isStudyTarget && loaded.id === null && !raw.trim()) {
+          const master = await api.getNote(targetTopicId, masterBaseSection);
+          if (activeKeyRef.current !== key) return;
+          const masterRaw = master?.content ?? "";
+          const masterTrimmed = masterRaw.trim();
+          if (masterTrimmed && masterTrimmed !== "<p></p>") {
+            const initialStudyHtml =
+              !masterTrimmed.startsWith("<") && looksLikeMarkdownOrMath(masterRaw)
+                ? markdownAndLatexToHtml(masterRaw, resolvePasteImage)
+                : hydrateHtmlImages(masterRaw) || "<p></p>";
+            await api.saveNote(targetTopicId, targetStorageSection, initialStudyHtml, false);
+            if (activeKeyRef.current !== key) return;
+            hasUnflushedVaultRef.current = true;
+            raw = initialStudyHtml;
+          }
+        }
+
+        suppressSaveRef.current = true;
+        const contentToLoad =
+          raw && !raw.trim().startsWith("<") && looksLikeMarkdownOrMath(raw)
+            ? markdownAndLatexToHtml(raw, resolvePasteImage)
+            : hydrateHtmlImages(raw) || "<p></p>";
+        editor.commands.setContent(contentToLoad, false);
+        suppressSaveRef.current = false;
+        isNoteLoadedRef.current = true;
+        if (viewModeRef.current === "canvas") {
+          markdownStaleRef.current = true;
+        } else {
+          syncMarkdownFromEditor(editor);
+        }
+
+        const plain = editor.getText();
+        const wc = plain.trim() ? plain.trim().split(/\s+/).length : 0;
+        setWordCount(wc);
+        extractOutline(editor.state.doc);
+        setSaveStatus("Saved");
+      } catch (err) {
+        console.error("Failed to load note:", err);
+        setSaveStatus("Error loading");
+      }
     });
-  }, [activeTopicId, section, editor, extractOutline, onOutlineChange, flushPendingSave, syncMarkdownFromEditor]);
+  }, [
+    activeTopicId,
+    effectiveSection,
+    editor,
+    extractOutline,
+    onOutlineChange,
+    flushPendingSave,
+    syncMarkdownFromEditor,
+  ]);
+
+  const handleResetStudyFromMaster = useCallback(async () => {
+    if (!activeTopicId || !supportsStudyCopy) return;
+    const baseSec = section as StudyCapableSection;
+    const studySec: StorageSectionType = `${baseSec}_STUDY`;
+
+    await flushPendingSave();
+    try {
+      const master = await api.getNote(activeTopicId, baseSec);
+      const raw = master?.content ?? "";
+      const masterHtml =
+        raw && !raw.trim().startsWith("<") && looksLikeMarkdownOrMath(raw)
+          ? markdownAndLatexToHtml(raw, resolvePasteImage)
+          : hydrateHtmlImages(raw) || "<p></p>";
+
+      await api.saveNote(activeTopicId, studySec, masterHtml, true);
+      hasUnflushedVaultRef.current = false;
+
+      const ed = editorRef.current;
+      if (ed && !ed.isDestroyed && activeKeyRef.current === `${activeTopicId}:${studySec}`) {
+        suppressSaveRef.current = true;
+        ed.commands.setContent(masterHtml, false);
+        suppressSaveRef.current = false;
+        if (viewModeRef.current === "canvas") {
+          markdownStaleRef.current = true;
+        } else {
+          syncMarkdownFromEditor(ed);
+        }
+        const plain = ed.getText();
+        const wc = plain.trim() ? plain.trim().split(/\s+/).length : 0;
+        setWordCount(wc);
+        extractOutline(ed.state.doc);
+        setSaveStatus("Reset from Master");
+      }
+    } catch (err) {
+      console.error("Failed to reset Study Copy from Master:", err);
+      setSaveStatus("Error resetting");
+    }
+  }, [
+    activeTopicId,
+    supportsStudyCopy,
+    section,
+    flushPendingSave,
+    syncMarkdownFromEditor,
+    extractOutline,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -869,13 +989,13 @@ export const NoteEditorView: React.FC<Props> = ({
           const html = applyRawToEditor(r.topicId, r.section, r.md, true);
           if (html !== null) persistEditor(r.topicId, r.section, html, true);
         } else {
-          persistEditor(activeTopicId, section, editor.getHTML(), true);
+          persistEditor(activeTopicId, effectiveSection, editor.getHTML(), true);
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeTopicId, editor, section, persistEditor, applyRawToEditor, syncMarkdownFromEditor]);
+  }, [activeTopicId, editor, effectiveSection, persistEditor, applyRawToEditor, syncMarkdownFromEditor]);
 
   const breadcrumbNodes = useMemo(() => {
     const parts: TopicNode[] = [];
@@ -1092,13 +1212,13 @@ export const NoteEditorView: React.FC<Props> = ({
     await flushPendingSave();
     const topic = topicsById.get(targetTopicId);
     const title = topic?.name ?? "note";
-    const defaultName = `${title.replace(/[<>:"/\\|?*]/g, "_")}_${section.toLowerCase()}.md`;
+    const defaultName = `${title.replace(/[<>:"/\\|?*]/g, "_")}_${effectiveSection.toLowerCase()}.md`;
     const dest = await api.pickSavePath(defaultName, "Markdown", ["md"]);
     if (!dest) return;
 
     const jsonDoc = editor?.getJSON();
     if (targetTopicId !== activeTopicId || !jsonDoc) {
-      const otherNote = await api.getNote(targetTopicId, section);
+      const otherNote = await api.getNote(targetTopicId, effectiveSection);
       const html = otherNote?.content ?? "";
       await api.exportTextFile(dest, `# ${title}\n\n${html}`, []);
       setSaveStatus("Exported MD");
@@ -1142,13 +1262,13 @@ export const NoteEditorView: React.FC<Props> = ({
   const handleExportHtml = async (targetTopicId: number) => {
     const topic = topicsById.get(targetTopicId);
     const title = topic?.name ?? "note";
-    const defaultName = `${title.replace(/[<>:"/\\|?*]/g, "_")}_${section.toLowerCase()}.html`;
+    const defaultName = `${title.replace(/[<>:"/\\|?*]/g, "_")}_${effectiveSection.toLowerCase()}.html`;
     const dest = await api.pickSavePath(defaultName, "HTML", ["html"]);
     if (!dest) return;
     const body =
       targetTopicId === activeTopicId && editor
         ? editor.getHTML()
-        : (await api.getNote(targetTopicId, section))?.content ?? "";
+        : (await api.getNote(targetTopicId, effectiveSection))?.content ?? "";
     const fullHtml = `<!DOCTYPE html>
 <html>
 <head>
@@ -1987,7 +2107,7 @@ ${body}
     (nextMd: string) => {
       setRawMarkdown(nextMd);
       const tId = activeTopicIdRef.current;
-      const sec = sectionRef.current;
+      const sec = effectiveSectionRef.current;
       if (!tId || !isNoteLoadedRef.current || isLocked) return;
       setSaveStatus("Typing...");
       pendingRawRef.current = { topicId: tId, section: sec, md: nextMd };
@@ -2048,52 +2168,142 @@ ${body}
       {/* Breadcrumb Bar (matching EditorTabs top bar) */}
       <div
         style={{
-          padding: "10px 15px 8px 15px",
+          padding: "8px 15px 8px 15px",
           backgroundColor: "#121212",
           display: "flex",
           alignItems: "center",
-          gap: 6,
+          justifyContent: "space-between",
+          gap: 10,
           fontSize: 12.5,
           color: "#888888",
           flexShrink: 0,
           overflow: "hidden",
         }}
       >
-        <span style={{ color: "#666666" }}>Home</span>
-        {breadcrumbNodes.map((node, idx) => (
-          <React.Fragment key={node.id}>
-            <span style={{ color: "#555555" }}>/</span>
-            <button
-              onClick={() => onSelectTopic(node.id)}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            minWidth: 0,
+            flex: 1,
+            overflow: "hidden",
+          }}
+        >
+          <span style={{ color: "#666666" }}>Home</span>
+          {breadcrumbNodes.map((node, idx) => (
+            <React.Fragment key={node.id}>
+              <span style={{ color: "#555555" }}>/</span>
+              <button
+                onClick={() => onSelectTopic(node.id)}
+                style={{
+                  border: "none",
+                  background: "transparent",
+                  padding: 0,
+                  cursor: "pointer",
+                  fontSize: 12.5,
+                  color: idx === breadcrumbNodes.length - 1 ? "#FFFFFF" : "#999999",
+                  fontWeight: idx === breadcrumbNodes.length - 1 ? 600 : 400,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {node.name}
+              </button>
+            </React.Fragment>
+          ))}
+          {isLocked && (
+            <span
               style={{
-                border: "none",
-                background: "transparent",
-                padding: 0,
-                cursor: "pointer",
-                fontSize: 12.5,
-                color: idx === breadcrumbNodes.length - 1 ? "#FFFFFF" : "#999999",
-                fontWeight: idx === breadcrumbNodes.length - 1 ? 600 : 400,
-                whiteSpace: "nowrap",
+                marginLeft: 8,
+                fontSize: 10,
+                backgroundColor: "#332b1a",
+                color: "#ebcb8b",
+                padding: "2px 6px",
+                borderRadius: 4,
+                fontWeight: 600,
               }}
             >
-              {node.name}
-            </button>
-          </React.Fragment>
-        ))}
-        {isLocked && (
-          <span
+              LOCKED
+            </span>
+          )}
+        </div>
+
+        {activeTopic && supportsStudyCopy && (
+          <div
+            role="tablist"
+            aria-label={`${section} Copy Mode`}
             style={{
-              marginLeft: 8,
-              fontSize: 10,
-              backgroundColor: "#332b1a",
-              color: "#ebcb8b",
-              padding: "2px 6px",
-              borderRadius: 4,
-              fontWeight: 600,
+              display: "inline-flex",
+              alignItems: "center",
+              backgroundColor: "#18181b",
+              border: "1px solid #2b2b30",
+              borderRadius: 6,
+              padding: 2,
+              gap: 2,
+              flexShrink: 0,
             }}
           >
-            LOCKED
-          </span>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeCopyMode === "master"}
+              data-testid="copy-mode-master"
+              onClick={() =>
+                setCopyModeBySection((prev) => ({
+                  ...prev,
+                  [section as StudyCapableSection]: "master",
+                }))
+              }
+              title="Master copy (permanent note backup)"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+                padding: "3px 10px",
+                borderRadius: 4,
+                border: "none",
+                cursor: "pointer",
+                fontSize: 11.5,
+                fontWeight: activeCopyMode === "master" ? 600 : 500,
+                backgroundColor: activeCopyMode === "master" ? "#2D2036" : "transparent",
+                color: activeCopyMode === "master" ? "#E2C8E0" : "#8E8E93",
+                transition: "background-color 120ms ease, color 120ms ease",
+              }}
+            >
+              <FileText size={12} />
+              Master
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeCopyMode === "study"}
+              data-testid="copy-mode-study"
+              onClick={() =>
+                setCopyModeBySection((prev) => ({
+                  ...prev,
+                  [section as StudyCapableSection]: "study",
+                }))
+              }
+              title="Disposable study copy — delete memorized parts freely without changing Master"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+                padding: "3px 10px",
+                borderRadius: 4,
+                border: "none",
+                cursor: "pointer",
+                fontSize: 11.5,
+                fontWeight: activeCopyMode === "study" ? 600 : 500,
+                backgroundColor: activeCopyMode === "study" ? "#2D2036" : "transparent",
+                color: activeCopyMode === "study" ? "#B48EAD" : "#8E8E93",
+                transition: "background-color 120ms ease, color 120ms ease",
+              }}
+            >
+              <Scissors size={12} />
+              Study Copy
+            </button>
+          </div>
         )}
       </div>
 
@@ -2563,6 +2773,65 @@ ${body}
             {/* Canvas Stack */}
             <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
 
+          {/* Study Copy banner on Notes / Questions */}
+          {supportsStudyCopy && activeCopyMode === "study" && (
+            <div
+              data-testid="study-copy-banner"
+              style={{
+                padding: "5px 16px",
+                backgroundColor: "#1b1620",
+                borderBottom: "1px solid #352541",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                flexWrap: "wrap",
+                fontSize: 11.5,
+                flexShrink: 0,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 5,
+                    color: "#B48EAD",
+                    fontWeight: 600,
+                    backgroundColor: "#2D2036",
+                    border: "1px solid #443055",
+                    borderRadius: 4,
+                    padding: "2px 8px",
+                    fontSize: 11,
+                  }}
+                >
+                  <Scissors size={11} />
+                  {section === "NOTES" ? "Notes · Study Copy" : "Questions · Study Copy"}
+                </span>
+                <span style={{ color: "#9c93a3", fontSize: 11.5 }}>
+                  Delete anything you&apos;ve memorized freely — your Master backup stays untouched.
+                </span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  data-testid="reset-study-copy-btn"
+                  onClick={handleResetStudyFromMaster}
+                  style={{
+                    ...tblBtnStyle,
+                    borderColor: "#443055",
+                    color: "#e5d5ea",
+                    backgroundColor: "#261c2e",
+                  }}
+                  title="Restore fresh copy from Master (replaces remaining content in Study Copy)"
+                >
+                  <RotateCcw size={12} />
+                  Reset from Master
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Contextual Column Layout Bar when cursor is inside a multi-column layout */}
           {inColumns && editor && (
             <div
@@ -3007,7 +3276,11 @@ ${body}
               flexShrink: 0,
             }}
           >
-            <span>{section}</span>
+            <span>
+              {supportsStudyCopy
+                ? `${section} · ${activeCopyMode === "study" ? "Study Copy" : "Master"}`
+                : section}
+            </span>
             <span>
               {wordCount} words · {saveStatus}
             </span>

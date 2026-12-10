@@ -638,11 +638,13 @@ pub fn load_section_from_vault_or_cache(
         }
     }
 
-    let v_path = vault_file_path(vault_dir, &uuid);
-    if v_path.exists() {
-        if let Ok((_manifest, content)) = read_folium_archive(&v_path, Some(&t_dir)) {
-            let portable = content.notes.get(section_type).cloned().unwrap_or_default();
-            return Ok(hydrate_html_from_topic_dir(&portable, &t_dir));
+    if !section_type.ends_with("_STUDY") {
+        let v_path = vault_file_path(vault_dir, &uuid);
+        if v_path.exists() {
+            if let Ok((_manifest, content)) = read_folium_archive(&v_path, Some(&t_dir)) {
+                let portable = content.notes.get(section_type).cloned().unwrap_or_default();
+                return Ok(hydrate_html_from_topic_dir(&portable, &t_dir));
+            }
         }
     }
 

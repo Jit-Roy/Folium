@@ -664,7 +664,8 @@ pub async fn search_notes(
         "SELECT t.id, t.name, n.section_type, n.content
          FROM notes n
          JOIN topics t ON n.topic_id = t.id
-         WHERE t.is_deleted = 0 AND n.topic_id IS NOT NULL"
+         WHERE t.is_deleted = 0 AND n.topic_id IS NOT NULL
+           AND n.section_type NOT IN ('NOTES_STUDY', 'QUESTIONS_STUDY')"
     } else {
         "SELECT t.id, t.name, n.section_type, n.content
          FROM notes n
