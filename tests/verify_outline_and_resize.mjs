@@ -108,7 +108,12 @@ try {
       })()`),
     );
 
-  await sleep(1400);
+  await evalJs(`new Promise(res => {
+    const start = Date.now();
+    const check = () => (document.body.innerText.includes("Saved") && document.querySelectorAll(".ProseMirror > *").length > 0) || Date.now() - start > 6000 ? res() : setTimeout(check, 50);
+    check();
+  })`);
+  await sleep(150);
 
   // 1. Check OUTLINE KaTeX rendering on MyNote
   const outlinePt = await getPt(`Array.from(document.querySelectorAll("button")).find(b => b.textContent.trim() === "OUTLINE")`);

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { EditorContent, useEditor, type Editor } from "@tiptap/react";
+import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import { NodeSelection, TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import Underline from "@tiptap/extension-underline";
@@ -391,9 +391,14 @@ export const NoteEditorView: React.FC<Props> = ({
 
   const saveTimerRef = useRef<number | null>(null);
   const rawApplyTimerRef = useRef<number | null>(null);
+  const metaTimerRef = useRef<number | null>(null);
+  const rawSyncTimerRef = useRef<number | null>(null);
   const suppressSaveRef = useRef<boolean>(false);
   const suppressRawSyncRef = useRef<boolean>(false);
   const isNoteLoadedRef = useRef<boolean>(false);
+  const markdownStaleRef = useRef<boolean>(false);
+  const hasUnflushedVaultRef = useRef<boolean>(false);
+  const lastOutlineSigRef = useRef<string>("");
   const activeKeyRef = useRef<string>("");
   const activeTopicIdRef = useRef<number | null>(activeTopicId);
   const sectionRef = useRef<SectionType>(section);
@@ -411,7 +416,7 @@ export const NoteEditorView: React.FC<Props> = ({
   const pendingDirtyRef = useRef<{
     topicId: number;
     section: SectionType;
-    html: string;
+    html?: string;
   } | null>(null);
   const pendingRawRef = useRef<{
     topicId: number;
@@ -480,12 +485,17 @@ export const NoteEditorView: React.FC<Props> = ({
           return false;
         }
       });
-      onOutlineChange(entries);
+      const sig = entries.map((e) => `${e.badge}:${e.text}@${e.pos}`).join("|");
+      if (sig !== lastOutlineSigRef.current) {
+        lastOutlineSigRef.current = sig;
+        onOutlineChange(entries);
+      }
     },
     [onOutlineChange],
   );
 
   const syncMarkdownFromEditor = useCallback((ed: Editor) => {
+    markdownStaleRef.current = false;
     const { markdown, blockLineRanges } = tiptapJsonToMarkdownWithLineMap(ed.getJSON());
     blockLineRangesRef.current = blockLineRanges;
     setRawMarkdown(markdown);
@@ -496,6 +506,7 @@ export const NoteEditorView: React.FC<Props> = ({
       pendingDirtyRef.current = null;
       try {
         await api.saveNote(topicId, sec, html, packNow);
+        hasUnflushedVaultRef.current = !packNow;
         if (activeKeyRef.current === `${topicId}:${sec}`) {
           setSaveStatus("Saved");
         }
@@ -549,6 +560,14 @@ export const NoteEditorView: React.FC<Props> = ({
   );
 
   const flushPendingSave = useCallback(async () => {
+    if (metaTimerRef.current) {
+      window.clearTimeout(metaTimerRef.current);
+      metaTimerRef.current = null;
+    }
+    if (rawSyncTimerRef.current) {
+      window.clearTimeout(rawSyncTimerRef.current);
+      rawSyncTimerRef.current = null;
+    }
     if (rawApplyTimerRef.current) {
       window.clearTimeout(rawApplyTimerRef.current);
       rawApplyTimerRef.current = null;
@@ -567,8 +586,15 @@ export const NoteEditorView: React.FC<Props> = ({
     }
     const p = pendingDirtyRef.current;
     if (p) {
-      await persistEditor(p.topicId, p.section, p.html, true);
-    } else {
+      const ed = editorRef.current;
+      const html = p.html ?? (ed && !ed.isDestroyed && activeKeyRef.current === `${p.topicId}:${p.section}` ? ed.getHTML() : null);
+      if (html !== null) {
+        await persistEditor(p.topicId, p.section, html, true);
+        return;
+      }
+    }
+    if (hasUnflushedVaultRef.current) {
+      hasUnflushedVaultRef.current = false;
       await api.flushVault().catch(() => {});
     }
   }, [applyRawToEditor, persistEditor]);
@@ -589,6 +615,7 @@ export const NoteEditorView: React.FC<Props> = ({
   }, [flushPendingSave]);
 
   const editor = useEditor({
+    shouldRerenderOnTransaction: false,
     extensions: [
       StarterKit.configure({
         heading: { levels: [1, 2, 3, 4, 5, 6] },
@@ -708,20 +735,40 @@ export const NoteEditorView: React.FC<Props> = ({
       }
       const tId = activeTopicIdRef.current;
       const sec = sectionRef.current;
-      const html = ed.getHTML();
-      const plain = ed.getText();
-      const wc = plain.trim() ? plain.trim().split(/\s+/).length : 0;
-      setWordCount(wc);
-      extractOutline(ed.state.doc);
       setSaveStatus("Typing...");
 
-      pendingDirtyRef.current = { topicId: tId, section: sec, html };
+      pendingDirtyRef.current = { topicId: tId, section: sec };
+
+      if (metaTimerRef.current) window.clearTimeout(metaTimerRef.current);
+      metaTimerRef.current = window.setTimeout(() => {
+        metaTimerRef.current = null;
+        if (ed.isDestroyed || activeKeyRef.current !== `${tId}:${sec}`) return;
+        const plain = ed.getText();
+        const wc = plain.trim() ? plain.trim().split(/\s+/).length : 0;
+        setWordCount(wc);
+        extractOutline(ed.state.doc);
+      }, 200);
+
       if (!suppressRawSyncRef.current) {
-        syncMarkdownFromEditor(ed);
+        if (viewModeRef.current === "canvas") {
+          markdownStaleRef.current = true;
+        } else {
+          if (rawSyncTimerRef.current) window.clearTimeout(rawSyncTimerRef.current);
+          rawSyncTimerRef.current = window.setTimeout(() => {
+            rawSyncTimerRef.current = null;
+            if (!ed.isDestroyed && activeKeyRef.current === `${tId}:${sec}`) {
+              syncMarkdownFromEditor(ed);
+            }
+          }, 90);
+        }
       }
+
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
-        persistEditor(tId, sec, html);
+        saveTimerRef.current = null;
+        if (!ed.isDestroyed && activeKeyRef.current === `${tId}:${sec}`) {
+          persistEditor(tId, sec, ed.getHTML());
+        }
       }, 450);
     },
   });
@@ -753,6 +800,7 @@ export const NoteEditorView: React.FC<Props> = ({
   useEffect(() => {
     if (!editor || activeTopicId === null) {
       isNoteLoadedRef.current = false;
+      lastOutlineSigRef.current = "";
       onOutlineChange([]);
       return;
     }
@@ -775,7 +823,11 @@ export const NoteEditorView: React.FC<Props> = ({
           editor.commands.setContent(contentToLoad, false);
           suppressSaveRef.current = false;
           isNoteLoadedRef.current = true;
-          syncMarkdownFromEditor(editor);
+          if (viewModeRef.current === "canvas") {
+            markdownStaleRef.current = true;
+          } else {
+            syncMarkdownFromEditor(editor);
+          }
 
           const plain = editor.getText();
           const wc = plain.trim() ? plain.trim().split(/\s+/).length : 0;
@@ -1256,22 +1308,89 @@ ${body}
     }
   };
 
-  const inTable = Boolean(editor?.isActive("table"));
-  const inColumns = Boolean(editor?.isActive("columnLayout"));
-
-  let activeColumnMode: ColumnMode | null = null;
-  if (inColumns && editor) {
-    const { $from } = editor.state.selection;
-    for (let d = $from.depth; d > 0; d--) {
-      if ($from.node(d).type.name === "columnCell") {
-        const node = $from.node(d);
-        const hasImg = node.childCount === 1 && node.firstChild?.type.name === "image";
-        const modeAttr = node.attrs?.mode as ColumnMode | undefined;
-        activeColumnMode = hasImg ? "image" : modeAttr || "text";
-        break;
+  const toolbarState = useEditorState({
+    editor,
+    selector: ({ editor: ed }) => {
+      if (!ed) {
+        return {
+          headingLevel: 0,
+          bold: false,
+          italic: false,
+          underline: false,
+          strike: false,
+          code: false,
+          codeBlock: false,
+          bulletList: false,
+          orderedList: false,
+          taskList: false,
+          blockquote: false,
+          link: false,
+          inTable: false,
+          inColumns: false,
+          activeColumnMode: null as ColumnMode | null,
+        };
       }
-    }
-  }
+      let headingLevel = 0;
+      for (const lvl of [1, 2, 3, 4, 5, 6] as const) {
+        if (ed.isActive("heading", { level: lvl })) {
+          headingLevel = lvl;
+          break;
+        }
+      }
+      const inCols = ed.isActive("columnLayout");
+      let colMode: ColumnMode | null = null;
+      if (inCols) {
+        const { $from } = ed.state.selection;
+        for (let d = $from.depth; d > 0; d--) {
+          if ($from.node(d).type.name === "columnCell") {
+            const node = $from.node(d);
+            const hasImg = node.childCount === 1 && node.firstChild?.type.name === "image";
+            const modeAttr = node.attrs?.mode as ColumnMode | undefined;
+            colMode = hasImg ? "image" : modeAttr || "text";
+            break;
+          }
+        }
+      }
+      return {
+        headingLevel,
+        bold: ed.isActive("bold"),
+        italic: ed.isActive("italic"),
+        underline: ed.isActive("underline"),
+        strike: ed.isActive("strike"),
+        code: ed.isActive("code"),
+        codeBlock: ed.isActive("codeBlock"),
+        bulletList: ed.isActive("bulletList"),
+        orderedList: ed.isActive("orderedList"),
+        taskList: ed.isActive("taskList"),
+        blockquote: ed.isActive("blockquote"),
+        link: ed.isActive("link"),
+        inTable: ed.isActive("table"),
+        inColumns: inCols,
+        activeColumnMode: colMode,
+      };
+    },
+    equalityFn: (a, b) =>
+      Boolean(b) &&
+      a.headingLevel === b!.headingLevel &&
+      a.bold === b!.bold &&
+      a.italic === b!.italic &&
+      a.underline === b!.underline &&
+      a.strike === b!.strike &&
+      a.code === b!.code &&
+      a.codeBlock === b!.codeBlock &&
+      a.bulletList === b!.bulletList &&
+      a.orderedList === b!.orderedList &&
+      a.taskList === b!.taskList &&
+      a.blockquote === b!.blockquote &&
+      a.link === b!.link &&
+      a.inTable === b!.inTable &&
+      a.inColumns === b!.inColumns &&
+      a.activeColumnMode === b!.activeColumnMode,
+  });
+
+  const inTable = Boolean(toolbarState?.inTable);
+  const inColumns = Boolean(toolbarState?.inColumns);
+  const activeColumnMode = toolbarState?.activeColumnMode ?? null;
 
   const openTabContextMenu = (e: React.MouseEvent, id: number) => {
     e.preventDefault();
@@ -1743,7 +1862,12 @@ ${body}
       heights.push(Math.max(RAW_LINE_HEIGHT, el.getBoundingClientRect().height));
     }
     rawLineMetricsRef.current = { tops, heights };
-    setGutterHeights(heights);
+    setGutterHeights((prev) => {
+      if (prev.length === heights.length && prev.every((v, idx) => v === heights[idx])) {
+        return prev;
+      }
+      return heights;
+    });
   }, [rawLines, rawAreaWidth, viewMode]);
 
   const acquireScrollLock = useCallback((src: "raw" | "canvas") => {
@@ -1880,12 +2004,12 @@ ${body}
       if (pendingRawRef.current) {
         const r = pendingRawRef.current;
         applyRawToEditor(r.topicId, r.section, r.md, false);
-      } else if (editor && mode !== "canvas") {
+      } else if (editor && mode !== "canvas" && (markdownStaleRef.current || !rawMarkdown)) {
         syncMarkdownFromEditor(editor);
       }
       setViewMode(mode);
     },
-    [applyRawToEditor, editor, syncMarkdownFromEditor],
+    [applyRawToEditor, editor, rawMarkdown, syncMarkdownFromEditor],
   );
 
   const handleSplitDragStart = useCallback(
@@ -2178,7 +2302,7 @@ ${body}
               <ToolBtn
                 key={lvl}
                 title={`Heading ${lvl}`}
-                active={Boolean(editor?.isActive("heading", { level: lvl }))}
+                active={toolbarState?.headingLevel === lvl}
                 onClick={() => editor?.chain().focus().toggleHeading({ level: lvl }).run()}
               >
                 <span style={{ fontSize: 11, fontWeight: 700 }}>H{lvl}</span>
@@ -2189,42 +2313,42 @@ ${body}
 
             <ToolBtn
               title="Bold (Ctrl+B)"
-              active={Boolean(editor?.isActive("bold"))}
+              active={Boolean(toolbarState?.bold)}
               onClick={() => editor?.chain().focus().toggleBold().run()}
             >
               <Bold size={14} />
             </ToolBtn>
             <ToolBtn
               title="Italic (Ctrl+I)"
-              active={Boolean(editor?.isActive("italic"))}
+              active={Boolean(toolbarState?.italic)}
               onClick={() => editor?.chain().focus().toggleItalic().run()}
             >
               <Italic size={14} />
             </ToolBtn>
             <ToolBtn
               title="Underline (Ctrl+U)"
-              active={Boolean(editor?.isActive("underline"))}
+              active={Boolean(toolbarState?.underline)}
               onClick={() => editor?.chain().focus().toggleUnderline().run()}
             >
               <UnderlineIcon size={14} />
             </ToolBtn>
             <ToolBtn
               title="Strikethrough"
-              active={Boolean(editor?.isActive("strike"))}
+              active={Boolean(toolbarState?.strike)}
               onClick={() => editor?.chain().focus().toggleStrike().run()}
             >
               <Strikethrough size={14} />
             </ToolBtn>
             <ToolBtn
               title="Inline Code"
-              active={Boolean(editor?.isActive("code"))}
+              active={Boolean(toolbarState?.code)}
               onClick={() => editor?.chain().focus().toggleCode().run()}
             >
               <Code size={14} />
             </ToolBtn>
             <ToolBtn
               title="Fenced Code Block"
-              active={Boolean(editor?.isActive("codeBlock"))}
+              active={Boolean(toolbarState?.codeBlock)}
               onClick={handleToggleCodeBlock}
             >
               <FileCode2 size={14} />
@@ -2234,28 +2358,28 @@ ${body}
 
             <ToolBtn
               title="Bullet List"
-              active={Boolean(editor?.isActive("bulletList"))}
+              active={Boolean(toolbarState?.bulletList)}
               onClick={() => editor?.chain().focus().toggleBulletList().run()}
             >
               <List size={14} />
             </ToolBtn>
             <ToolBtn
               title="Ordered List"
-              active={Boolean(editor?.isActive("orderedList"))}
+              active={Boolean(toolbarState?.orderedList)}
               onClick={() => editor?.chain().focus().toggleOrderedList().run()}
             >
               <ListOrdered size={14} />
             </ToolBtn>
             <ToolBtn
               title="Task List (- [ ])"
-              active={Boolean(editor?.isActive("taskList"))}
+              active={Boolean(toolbarState?.taskList)}
               onClick={() => editor?.chain().focus().toggleTaskList().run()}
             >
               <CheckSquare size={14} />
             </ToolBtn>
             <ToolBtn
               title="Blockquote (>)"
-              active={Boolean(editor?.isActive("blockquote"))}
+              active={Boolean(toolbarState?.blockquote)}
               onClick={() => editor?.chain().focus().toggleBlockquote().run()}
             >
               <Quote size={14} />
@@ -2386,7 +2510,7 @@ ${body}
                 </div>
               )}
             </div>
-            <ToolBtn title="Insert Link" active={Boolean(editor?.isActive("link"))} onClick={handleInsertLink}>
+            <ToolBtn title="Insert Link" active={Boolean(toolbarState?.link)} onClick={handleInsertLink}>
               <LinkIcon size={14} />
             </ToolBtn>
             <ToolBtn title="Insert Image" active={false} onClick={handleInsertImage}>

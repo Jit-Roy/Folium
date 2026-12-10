@@ -702,6 +702,11 @@ body,
   color: #b48ead !important;
 }
 
+.folium-outline-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 34px;
+}
+
 .folium-outline-row:hover {
   background-color: #1f1a24 !important;
 }

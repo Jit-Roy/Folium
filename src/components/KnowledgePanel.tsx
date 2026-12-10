@@ -111,7 +111,85 @@ function parseInitialTabs(
   return [{ id: "t1", title: "New Tab", url: null }];
 }
 
-export const KnowledgePanel: React.FC<KnowledgePanelProps> = ({
+const OutlineRow: React.FC<{
+  item: OutlineEntry;
+  onJumpToPos: (pos: number) => void;
+}> = React.memo(({ item: it, onJumpToPos }) => (
+  <div
+    className="folium-outline-row"
+    onClick={() => onJumpToPos(it.pos)}
+    style={{
+      display: "flex",
+      alignItems: "center",
+      gap: 10,
+      padding: "6px 10px",
+      borderRadius: 5,
+      cursor: "pointer",
+      background: "transparent",
+      minWidth: 0,
+    }}
+  >
+    <span
+      style={{
+        minWidth: 38,
+        flexShrink: 0,
+        textAlign: "right",
+        color: "#B48EAD",
+        fontWeight: 700,
+        fontSize: 12,
+      }}
+    >
+      [{it.badge}]
+    </span>
+    {it.tex ? (
+      <span
+        className="folium-outline-math"
+        style={{ flex: 1, minWidth: 0 }}
+        dangerouslySetInnerHTML={{ __html: renderKatexToHtml(it.tex, false) }}
+      />
+    ) : it.parts && it.parts.length > 0 ? (
+      <span
+        style={{
+          flex: 1,
+          minWidth: 0,
+          color: "#fff",
+          fontSize: 13,
+          lineHeight: 1.45,
+          wordBreak: "break-word",
+        }}
+      >
+        {it.parts.map((part, pIdx) =>
+          part.type === "math" ? (
+            <span
+              key={pIdx}
+              className="folium-outline-math"
+              dangerouslySetInnerHTML={{
+                __html: renderKatexToHtml(part.value, false),
+              }}
+            />
+          ) : (
+            <React.Fragment key={pIdx}>{part.value}</React.Fragment>
+          ),
+        )}
+      </span>
+    ) : (
+      <span
+        style={{
+          flex: 1,
+          minWidth: 0,
+          color: "#fff",
+          fontSize: 13,
+          lineHeight: 1.45,
+          wordBreak: "break-word",
+        }}
+      >
+        {it.text}
+      </span>
+    )}
+  </div>
+));
+
+export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
   visible,
   suspendWebview = false,
   maximized,
@@ -803,100 +881,33 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = ({
         </div>
       </div>
 
-      {/* Page 1: Outline */}
-      {activeTab === "OUTLINE" && (
-        <div style={{ flex: 1, overflowY: "auto", padding: 15 }}>
-          {outlineItems.length === 0 ? (
-            <div style={{ color: "#666", fontSize: 12, fontStyle: "italic", textAlign: "center", marginTop: 40 }}>
-              No headings found.
+      {/* Page 1: Outline (kept mounted so KaTeX DOM isn't rebuilt on tab switch) */}
+      <div
+        style={{
+          flex: 1,
+          overflowY: "auto",
+          padding: 15,
+          display: activeTab === "OUTLINE" ? "block" : "none",
+        }}
+      >
+        {outlineItems.length === 0 ? (
+          <div style={{ color: "#666", fontSize: 12, fontStyle: "italic", textAlign: "center", marginTop: 40 }}>
+            No headings found.
+          </div>
+        ) : (
+          <>
+            <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 12 }}>Table of Contents</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              {outlineItems.map((it, idx) => (
+                <OutlineRow key={`${it.pos}:${it.badge}:${idx}`} item={it} onJumpToPos={onJumpToPos} />
+              ))}
             </div>
-          ) : (
-            <>
-              <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 12 }}>Table of Contents</div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                {outlineItems.map((it, idx) => (
-                  <div
-                    key={idx}
-                    className="folium-outline-row"
-                    onClick={() => onJumpToPos(it.pos)}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 10,
-                      padding: "6px 10px",
-                      borderRadius: 5,
-                      cursor: "pointer",
-                      background: "transparent",
-                      minWidth: 0,
-                    }}
-                  >
-                    <span
-                      style={{
-                        minWidth: 38,
-                        flexShrink: 0,
-                        textAlign: "right",
-                        color: "#B48EAD",
-                        fontWeight: 700,
-                        fontSize: 12,
-                      }}
-                    >
-                      [{it.badge}]
-                    </span>
-                    {it.tex ? (
-                      <span
-                        className="folium-outline-math"
-                        style={{ flex: 1, minWidth: 0 }}
-                        dangerouslySetInnerHTML={{ __html: renderKatexToHtml(it.tex, false) }}
-                      />
-                    ) : it.parts && it.parts.length > 0 ? (
-                      <span
-                        style={{
-                          flex: 1,
-                          minWidth: 0,
-                          color: "#fff",
-                          fontSize: 13,
-                          lineHeight: 1.45,
-                          wordBreak: "break-word",
-                        }}
-                      >
-                        {it.parts.map((part, pIdx) =>
-                          part.type === "math" ? (
-                            <span
-                              key={pIdx}
-                              className="folium-outline-math"
-                              dangerouslySetInnerHTML={{
-                                __html: renderKatexToHtml(part.value, false),
-                              }}
-                            />
-                          ) : (
-                            <React.Fragment key={pIdx}>{part.value}</React.Fragment>
-                          ),
-                        )}
-                      </span>
-                    ) : (
-                      <span
-                        style={{
-                          flex: 1,
-                          minWidth: 0,
-                          color: "#fff",
-                          fontSize: 13,
-                          lineHeight: 1.45,
-                          wordBreak: "break-word",
-                        }}
-                      >
-                        {it.text}
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-      )}
+          </>
+        )}
+      </div>
     </div>
   );
-};
+});
 
 const hdrBtn: React.CSSProperties = {
   width: 26,

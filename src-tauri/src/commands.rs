@@ -141,7 +141,7 @@ fn strip_html_fast(input: &str) -> String {
 }
 
 #[tauri::command]
-pub fn list_topics_tree(state: State<'_, DbState>) -> Result<TopicsTreeResponse, String> {
+pub async fn list_topics_tree(state: State<'_, DbState>) -> Result<TopicsTreeResponse, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
 
     let mut topic_stmt = conn
@@ -494,7 +494,7 @@ pub fn remove_topic_tag(state: State<'_, DbState>, topic_id: i64, tag_name: Stri
 }
 
 #[tauri::command]
-pub fn get_note(
+pub async fn get_note(
     state: State<'_, DbState>,
     topic_id: i64,
     section_type: String,
@@ -541,7 +541,7 @@ pub fn get_note(
 }
 
 #[tauri::command]
-pub fn save_note(
+pub async fn save_note(
     state: State<'_, DbState>,
     topic_id: i64,
     section_type: String,
@@ -598,7 +598,7 @@ pub fn save_note(
 }
 
 #[tauri::command]
-pub fn flush_vault(state: State<'_, DbState>, topic_id: Option<i64>) -> Result<(), String> {
+pub async fn flush_vault(state: State<'_, DbState>, topic_id: Option<i64>) -> Result<(), String> {
     if let Some(tid) = topic_id {
         let should_pack = state
             .dirty_vault
@@ -616,7 +616,7 @@ pub fn flush_vault(state: State<'_, DbState>, topic_id: Option<i64>) -> Result<(
 }
 
 #[tauri::command]
-pub fn export_folium_package(
+pub async fn export_folium_package(
     state: State<'_, DbState>,
     topic_id: i64,
     dest_path: String,
@@ -633,7 +633,7 @@ pub fn export_folium_package(
 }
 
 #[tauri::command]
-pub fn import_folium_package(
+pub async fn import_folium_package(
     state: State<'_, DbState>,
     src_path: String,
     parent_id: Option<i64>,
@@ -650,7 +650,7 @@ pub fn import_folium_package(
 }
 
 #[tauri::command]
-pub fn search_notes(
+pub async fn search_notes(
     state: State<'_, DbState>,
     query: String,
     section_filter: String,
@@ -702,7 +702,7 @@ pub fn search_notes(
 }
 
 #[tauri::command]
-pub fn save_uploaded_image(
+pub async fn save_uploaded_image(
     state: State<'_, DbState>,
     src_path: String,
     topic_id: Option<i64>,
@@ -730,7 +730,7 @@ pub fn save_uploaded_image(
 }
 
 #[tauri::command]
-pub fn save_uploaded_image_bytes(
+pub async fn save_uploaded_image_bytes(
     state: State<'_, DbState>,
     base64_data: String,
     ext: String,

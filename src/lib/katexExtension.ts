@@ -9,35 +9,40 @@ function normalizeKatexSource(rawTex: string): string {
     .replace(/\\(\^\{)/g, "$1");
 }
 
+const KATEX_HTML_CACHE = new Map<string, string>();
+const MAX_KATEX_CACHE = 1500;
+
 export function renderKatexToHtml(rawTex: string, displayMode = false): string {
   const tex = normalizeKatexSource(rawTex);
+  const cacheKey = `${displayMode ? "1" : "0"}:${tex}`;
+  const cached = KATEX_HTML_CACHE.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let html: string;
   try {
-    return katex.renderToString(tex, {
+    html = katex.renderToString(tex, {
       displayMode,
       throwOnError: false,
       strict: false,
       trust: true,
     });
   } catch {
-    return rawTex
+    html = rawTex
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
   }
+  if (KATEX_HTML_CACHE.size >= MAX_KATEX_CACHE) {
+    const firstKey = KATEX_HTML_CACHE.keys().next().value;
+    if (firstKey !== undefined) KATEX_HTML_CACHE.delete(firstKey);
+  }
+  KATEX_HTML_CACHE.set(cacheKey, html);
+  return html;
 }
 
 function renderKatexToElement(el: HTMLElement, rawTex: string, displayMode: boolean) {
-  const tex = normalizeKatexSource(rawTex);
-  try {
-    katex.render(tex, el, {
-      displayMode,
-      throwOnError: false,
-      strict: false,
-      trust: true,
-    });
-  } catch {
-    el.textContent = rawTex;
-  }
+  el.innerHTML = renderKatexToHtml(rawTex, displayMode);
 }
 
 export const MathInline = Node.create({
@@ -110,8 +115,10 @@ export const MathInline = Node.create({
         dom,
         update(updatedNode) {
           if (updatedNode.type.name !== "mathInline") return false;
-          dom.setAttribute("data-tex", updatedNode.attrs.tex);
-          renderKatexToElement(dom, updatedNode.attrs.tex, false);
+          if (dom.getAttribute("data-tex") !== updatedNode.attrs.tex) {
+            dom.setAttribute("data-tex", updatedNode.attrs.tex);
+            renderKatexToElement(dom, updatedNode.attrs.tex, false);
+          }
           return true;
         },
       };
@@ -192,8 +199,10 @@ export const MathBlock = Node.create({
         dom,
         update(updatedNode) {
           if (updatedNode.type.name !== "mathBlock") return false;
-          dom.setAttribute("data-tex", updatedNode.attrs.tex);
-          renderKatexToElement(dom, updatedNode.attrs.tex, true);
+          if (dom.getAttribute("data-tex") !== updatedNode.attrs.tex) {
+            dom.setAttribute("data-tex", updatedNode.attrs.tex);
+            renderKatexToElement(dom, updatedNode.attrs.tex, true);
+          }
           return true;
         },
       };

@@ -294,6 +294,37 @@ export const App: React.FC = () => {
     [persistState],
   );
 
+  const handleToggleSidePanel = useCallback(() => {
+    if (knowledgeMax) {
+      setKnowledgeMax(false);
+      setSidePanelVisible(true);
+    } else {
+      setSidePanelVisible((v) => !v);
+    }
+  }, [knowledgeMax]);
+
+  const handleToggleKnowledge = useCallback(() => {
+    if (knowledgeMax) {
+      setKnowledgeMax(false);
+      setKnowledgeVisible(false);
+    } else {
+      setKnowledgeVisible((v) => !v);
+    }
+  }, [knowledgeMax]);
+
+  const handleExportMarkdown = useCallback(() => {
+    exportActionsRef.current?.exportMarkdown();
+  }, []);
+
+  const handleExportFolium = useCallback(() => {
+    exportActionsRef.current?.exportFolium();
+  }, []);
+
+  const handleOpenSettings = useCallback(() => setShowSettings(true), []);
+  const handleCollapseSidebar = useCallback(() => setSidePanelVisible(false), []);
+  const handleToggleKnowledgeMax = useCallback(() => setKnowledgeMax((m) => !m), []);
+  const handleJumpToPos = useCallback((pos: number) => jumpToPosRef.current?.(pos), []);
+
   const anyOverlayOpen =
     showGlobalSearch || showSettings || editorOverlayOpen || titleExportOpen;
 
@@ -311,26 +342,12 @@ export const App: React.FC = () => {
         <TitleBar
         showControls
         sidePanelVisible={sidePanelVisible && !knowledgeMax}
-        onToggleSidePanel={() => {
-          if (knowledgeMax) {
-            setKnowledgeMax(false);
-            setSidePanelVisible(true);
-          } else {
-            setSidePanelVisible((v) => !v);
-          }
-        }}
+        onToggleSidePanel={handleToggleSidePanel}
         knowledgeVisible={knowledgeVisible}
-        onToggleKnowledge={() => {
-          if (knowledgeMax) {
-            setKnowledgeMax(false);
-            setKnowledgeVisible(false);
-          } else {
-            setKnowledgeVisible((v) => !v);
-          }
-        }}
+        onToggleKnowledge={handleToggleKnowledge}
         canExport={Boolean(activeTopicId) && !knowledgeMax}
-        onExportMarkdown={() => exportActionsRef.current?.exportMarkdown()}
-        onExportFolium={() => exportActionsRef.current?.exportFolium()}
+        onExportMarkdown={handleExportMarkdown}
+        onExportFolium={handleExportFolium}
         onExportMenuOpenChange={setTitleExportOpen}
       />
         <div style={{ flex: 1 }} />
@@ -354,26 +371,12 @@ export const App: React.FC = () => {
       <TitleBar
         showControls
         sidePanelVisible={sidePanelVisible && !knowledgeMax}
-        onToggleSidePanel={() => {
-          if (knowledgeMax) {
-            setKnowledgeMax(false);
-            setSidePanelVisible(true);
-          } else {
-            setSidePanelVisible((v) => !v);
-          }
-        }}
+        onToggleSidePanel={handleToggleSidePanel}
         knowledgeVisible={knowledgeVisible}
-        onToggleKnowledge={() => {
-          if (knowledgeMax) {
-            setKnowledgeMax(false);
-            setKnowledgeVisible(false);
-          } else {
-            setKnowledgeVisible((v) => !v);
-          }
-        }}
+        onToggleKnowledge={handleToggleKnowledge}
         canExport={Boolean(activeTopicId) && !knowledgeMax}
-        onExportMarkdown={() => exportActionsRef.current?.exportMarkdown()}
-        onExportFolium={() => exportActionsRef.current?.exportFolium()}
+        onExportMarkdown={handleExportMarkdown}
+        onExportFolium={handleExportFolium}
         onExportMenuOpenChange={setTitleExportOpen}
       />
       <div style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}>
@@ -385,8 +388,8 @@ export const App: React.FC = () => {
               selectedTopicId={activeTopicId}
               onSelectTopic={handleSelectTopic}
               onTreeChanged={refreshTree}
-              onOpenSettings={() => setShowSettings(true)}
-              onCollapseSidebar={() => setSidePanelVisible(false)}
+              onOpenSettings={handleOpenSettings}
+              onCollapseSidebar={handleCollapseSidebar}
               initialAppState={initialAppState}
               onPersistState={persistState}
             />
@@ -511,9 +514,9 @@ export const App: React.FC = () => {
           maximized={knowledgeMax}
           activeTab={knowledgeTab}
           onChangeTab={setKnowledgeTab}
-          onToggleMaximize={() => setKnowledgeMax((m) => !m)}
+          onToggleMaximize={handleToggleKnowledgeMax}
           outlineItems={outlineItems}
-          onJumpToPos={(pos) => jumpToPosRef.current?.(pos)}
+          onJumpToPos={handleJumpToPos}
           initialRefUrl={initialAppState["ref_browser_url"] || ""}
           initialRefTabsJson={initialAppState["ref_browser_tabs"] || ""}
           initialRefActiveTabId={initialAppState["ref_browser_active_tab_id"] || ""}

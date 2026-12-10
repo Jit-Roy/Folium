@@ -14,7 +14,7 @@ interface TitleBarProps {
   onExportMenuOpenChange?: (open: boolean) => void;
 }
 
-export const TitleBar: React.FC<TitleBarProps> = ({
+export const TitleBar: React.FC<TitleBarProps> = React.memo(({
   showControls = false,
   sidePanelVisible = false,
   onToggleSidePanel,
@@ -272,7 +272,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </div>
     </div>
   );
-};
+});
 
 const SidebarPaneIcon: React.FC<{ side: "left" | "right"; active: boolean }> = ({ side, active }) => (
   <svg width="15" height="15" viewBox="0 0 16 16" fill="none">

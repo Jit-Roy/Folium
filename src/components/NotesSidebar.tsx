@@ -35,7 +35,7 @@ interface NotesSidebarProps {
   onPersistState: (patch: Record<string, string>) => void;
 }
 
-export const NotesSidebar: React.FC<NotesSidebarProps> = ({
+export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
   topics,
   selectedTopicId,
   onSelectTopic,
@@ -1125,7 +1125,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = ({
       )}
     </div>
   );
-};
+});
 
 const squareActionBtnStyle: React.CSSProperties = {
   width: 28,
