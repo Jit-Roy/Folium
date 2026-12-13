@@ -73,6 +73,10 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  const flushAllEditors = useCallback(async () => {
+    await Promise.all(Array.from(flushHandlersRef.current).map((fn) => fn().catch(() => {})));
+  }, []);
+
   const refreshTree = useCallback(async () => {
     try {
       const res = await api.listTopicsTree();
@@ -388,6 +392,7 @@ export const App: React.FC = () => {
               selectedTopicId={activeTopicId}
               onSelectTopic={handleSelectTopic}
               onTreeChanged={refreshTree}
+              onFlushBeforeExport={flushAllEditors}
               onOpenSettings={handleOpenSettings}
               onCollapseSidebar={handleCollapseSidebar}
               initialAppState={initialAppState}

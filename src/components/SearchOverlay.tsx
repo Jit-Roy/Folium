@@ -14,6 +14,7 @@ const SECTION_COLORS: Record<string, string> = {
   QUESTIONS: "#B5844C",
   RESOURCES: "#4CB57A",
   "SUB TOPICS": "#4CB5B5",
+  OVERVIEW: "#B48EAD",
 };
 
 function makeSnippet(plain: string, query: string): string {
@@ -123,6 +124,7 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
           <option>QUESTIONS</option>
           <option>RESOURCES</option>
           <option>SUB TOPICS</option>
+          <option>OVERVIEW</option>
         </select>
         <button
           onClick={onClose}

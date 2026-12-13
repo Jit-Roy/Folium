@@ -206,6 +206,7 @@ pub fn run() {
             commands::save_note,
             commands::flush_vault,
             commands::export_folium_package,
+            commands::export_folium_module,
             commands::import_folium_package,
             commands::search_notes,
             commands::save_uploaded_image,

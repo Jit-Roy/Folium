@@ -1,11 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowDown,
-  ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
+  ClipboardPaste,
   Edit3,
   FileInput,
   FilePlus,
@@ -13,8 +12,10 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Package,
   PanelLeftClose,
   Plus,
+  Scissors,
   Search,
   Settings,
   Trash2,
@@ -29,6 +30,7 @@ interface NotesSidebarProps {
   selectedTopicId: number | null;
   onSelectTopic: (topicId: number) => void;
   onTreeChanged: (deletedIds?: number[]) => Promise<void>;
+  onFlushBeforeExport?: () => Promise<void>;
   onOpenSettings: () => void;
   onCollapseSidebar: () => void;
   initialAppState: Record<string, string>;
@@ -40,6 +42,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
   selectedTopicId,
   onSelectTopic,
   onTreeChanged,
+  onFlushBeforeExport,
   onOpenSettings,
   onCollapseSidebar,
   initialAppState,
@@ -52,14 +55,6 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     if (!raw) return null;
     const n = Number(raw);
     return Number.isNaN(n) ? null : n;
-  });
-  const [moduleIds, setModuleIds] = useState<Set<number>>(() => {
-    try {
-      const parsed = JSON.parse(initialAppState["notes_module_ids"] || "[]");
-      return Array.isArray(parsed) ? new Set<number>(parsed.map(Number)) : new Set<number>();
-    } catch {
-      return new Set<number>();
-    }
   });
   const [filesSectionCollapsed, setFilesSectionCollapsed] = useState(
     () => initialAppState["explorer_files_collapsed"] === "true",
@@ -84,24 +79,27 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [hoveredId, setHoveredId] = useState<number | null>(null);
   const [draggedId, setDraggedId] = useState<number | null>(null);
+  const [cutTopicId, setCutTopicId] = useState<number | null>(null);
+  const [treeFocus, setTreeFocus] = useState<{ kind: "node"; id: number } | { kind: "root" } | null>(
+    null,
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuEntry[] } | null>(
     null,
   );
 
   const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const treeContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     onPersistState({
       explorer_scoped_root_id: scopedRootId !== null ? String(scopedRootId) : "",
-      notes_module_ids: JSON.stringify(Array.from(moduleIds)),
       explorer_files_collapsed: String(filesSectionCollapsed),
       notes_tree_expanded_ids: JSON.stringify(Array.from(expandedIds)),
       notes_tree_collapsed_all: String(collapsedAll),
     });
   }, [
     scopedRootId,
-    moduleIds,
     filesSectionCollapsed,
     expandedIds,
     collapsedAll,
@@ -136,14 +134,14 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     }
     for (const arr of map.values()) {
       arr.sort((a, b) => {
-        const aIsFolder = (map.get(a.id)?.length ?? 0) > 0 || moduleIds.has(a.id);
-        const bIsFolder = (map.get(b.id)?.length ?? 0) > 0 || moduleIds.has(b.id);
+        const aIsFolder = a.is_module || (map.get(a.id)?.length ?? 0) > 0;
+        const bIsFolder = b.is_module || (map.get(b.id)?.length ?? 0) > 0;
         if (aIsFolder !== bIsFolder) return aIsFolder ? -1 : 1;
         return a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
       });
     }
     return map;
-  }, [topics, moduleIds]);
+  }, [topics]);
 
   const topicsById = useMemo(() => {
     const m = new Map<number, TopicNode>();
@@ -151,24 +149,34 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     return m;
   }, [topics]);
 
-  // Clear scopedRootId if that module was deleted
+  // Clear scopedRootId / cutTopicId / treeFocus if that topic was deleted
   useEffect(() => {
     if (scopedRootId !== null && topics.length > 0 && !topicsById.has(scopedRootId)) {
       setScopedRootId(null);
     }
-  }, [scopedRootId, topics.length, topicsById]);
+    if (cutTopicId !== null && !topicsById.has(cutTopicId)) {
+      setCutTopicId(null);
+    }
+    if (treeFocus?.kind === "node" && topics.length > 0 && !topicsById.has(treeFocus.id)) {
+      setTreeFocus(null);
+    }
+  }, [scopedRootId, cutTopicId, treeFocus, topics.length, topicsById]);
+
+  useEffect(() => {
+    if (selectedTopicId !== null) {
+      setTreeFocus({ kind: "node", id: selectedTopicId });
+    }
+  }, [selectedTopicId]);
 
   const isModule = (node: TopicNode): boolean => {
-    const hasKids = (childrenMap.get(node.id)?.length ?? 0) > 0;
-    return hasKids || moduleIds.has(node.id);
+    return node.is_module || (childrenMap.get(node.id)?.length ?? 0) > 0;
   };
 
-  // Items eligible for the top dropdown: all root Modules (root topics that are modules or have children),
-  // plus any remaining root topics so user can jump into any top-level folder cleanly.
+  // Items eligible for the top dropdown: all root Modules
   const rootFolders = useMemo(() => {
     const roots = childrenMap.get(null) ?? [];
     return roots.filter((r) => isModule(r));
-  }, [childrenMap, moduleIds]);
+  }, [childrenMap]);
 
   const scopedRootTopic = scopedRootId !== null ? topicsById.get(scopedRootId) ?? null : null;
   const effectiveRootParentId: number | null = scopedRootTopic ? scopedRootTopic.id : null;
@@ -240,17 +248,12 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     if (!trimmed) return;
     try {
       setErrorMsg(null);
-      const newId = await api.createTopic(trimmed, pId);
-      if (asMod) {
-        setModuleIds((prev) => new Set(prev).add(newId));
-      }
+      const newId = await api.createTopic(trimmed, pId, asMod);
       if (pId !== null && collapsedAll) {
         setExpandedIds((prev) => new Set(prev).add(pId));
       }
       await onTreeChanged();
-      if (!asMod) {
-        onSelectTopic(newId);
-      }
+      onSelectTopic(newId);
     } catch (e) {
       setErrorMsg(String(e));
     }
@@ -275,31 +278,152 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     if (scopedRootId !== null && deleted.includes(scopedRootId)) {
       setScopedRootId(null);
     }
-    setModuleIds((prev) => {
-      const next = new Set(prev);
-      deleted.forEach((d) => next.delete(d));
-      return next;
-    });
+    if (cutTopicId !== null && deleted.includes(cutTopicId)) {
+      setCutTopicId(null);
+    }
     await onTreeChanged(deleted);
   };
 
-  const handleReorder = async (id: number, dir: -1 | 1) => {
-    await api.reorderTopic(id, dir);
+  const focusTree = () => {
+    window.requestAnimationFrame(() => {
+      treeContainerRef.current?.focus({ preventScroll: true });
+    });
+  };
+
+  const isInvalidMoveTarget = (sourceId: number, targetParentId: number | null): boolean => {
+    if (targetParentId === null) return false;
+    if (sourceId === targetParentId) return true;
+    const seen = new Set<number>();
+    let cur: number | null = targetParentId;
+    while (cur !== null && !seen.has(cur)) {
+      if (cur === sourceId) return true;
+      seen.add(cur);
+      cur = topicsById.get(cur)?.parent_id ?? null;
+    }
+    return false;
+  };
+
+  const getPasteTargetParentId = (targetNodeId: number | null): number | null => {
+    if (targetNodeId === null) return effectiveRootParentId;
+    const targetNode = topicsById.get(targetNodeId);
+    if (!targetNode) return effectiveRootParentId;
+    return isModule(targetNode) ? targetNode.id : (targetNode.parent_id ?? null);
+  };
+
+  const moveTopicToParent = async (
+    sourceId: number,
+    targetParentId: number | null,
+    expandTarget = false,
+  ) => {
+    await api.moveTopic(sourceId, targetParentId);
+    if (targetParentId !== null && expandTarget) {
+      setExpandedIds((prev) => {
+        const next = new Set(prev);
+        if (collapsedAll) next.add(targetParentId);
+        else next.delete(-targetParentId);
+        return next;
+      });
+    }
     await onTreeChanged();
   };
 
   const handleDropOn = async (targetParentId: number | null) => {
     if (draggedId === null || draggedId === targetParentId) return;
+    const movingId = draggedId;
     try {
-      await api.moveTopic(draggedId, targetParentId);
-      if (targetParentId !== null) {
-        setModuleIds((prev) => new Set(prev).add(targetParentId));
+      setErrorMsg(null);
+      await moveTopicToParent(movingId, targetParentId);
+      if (cutTopicId === movingId) {
+        setCutTopicId(null);
       }
       setDraggedId(null);
-      await onTreeChanged();
     } catch (e) {
       setErrorMsg(String(e));
       setDraggedId(null);
+    }
+  };
+
+  const handleCutNode = (id: number) => {
+    if (!topicsById.has(id)) return;
+    setErrorMsg(null);
+    setCutTopicId(id);
+    setTreeFocus({ kind: "node", id });
+    focusTree();
+  };
+
+  const handlePasteInto = async (targetParentId: number | null) => {
+    if (cutTopicId === null) return;
+    const sourceNode = topicsById.get(cutTopicId);
+    if (!sourceNode) {
+      setCutTopicId(null);
+      return;
+    }
+    if (isInvalidMoveTarget(cutTopicId, targetParentId)) {
+      setErrorMsg("Cannot move a module into itself or its own sub-module.");
+      return;
+    }
+    if ((sourceNode.parent_id ?? null) === targetParentId) {
+      setCutTopicId(null);
+      return;
+    }
+    try {
+      setErrorMsg(null);
+      await moveTopicToParent(cutTopicId, targetParentId, true);
+      setCutTopicId(null);
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  const handleTreeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.tagName === "SELECT" ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    if (renamingId !== null || creatingParentId !== undefined) return;
+
+    if (e.key === "Escape" && cutTopicId !== null) {
+      e.preventDefault();
+      setCutTopicId(null);
+      return;
+    }
+
+    const isMod = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;
+    if (!isMod) return;
+
+    const key = e.key.toLowerCase();
+    if (key === "x") {
+      const cutId =
+        treeFocus?.kind === "node"
+          ? treeFocus.id
+          : treeFocus?.kind === "root"
+            ? null
+            : selectedTopicId;
+      if (cutId !== null && topicsById.has(cutId)) {
+        e.preventDefault();
+        e.stopPropagation();
+        setErrorMsg(null);
+        setCutTopicId(cutId);
+      }
+    } else if (key === "v") {
+      if (cutTopicId === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const targetParentId =
+        treeFocus?.kind === "root"
+          ? effectiveRootParentId
+          : treeFocus?.kind === "node"
+            ? getPasteTargetParentId(treeFocus.id)
+            : selectedTopicId !== null
+              ? getPasteTargetParentId(selectedTopicId)
+              : effectiveRootParentId;
+      void handlePasteInto(targetParentId);
     }
   };
 
@@ -308,12 +432,42 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     if (!srcPath) return;
     try {
       const imported = await api.importFoliumPackage(srcPath, parentId);
-      if (parentId !== null) {
-        setModuleIds((prev) => new Set(prev).add(parentId));
-        setExpandedIds((prev) => new Set(prev).add(parentId));
+      const addedModules = imported.imported_module_ids ?? [];
+      if (parentId !== null || addedModules.includes(imported.id)) {
+        setExpandedIds((prev) => {
+          const next = new Set(prev);
+          const expandId = (id: number) => {
+            if (collapsedAll) next.add(id);
+            else next.delete(-id);
+          };
+          if (parentId !== null) expandId(parentId);
+          if (addedModules.includes(imported.id)) expandId(imported.id);
+          return next;
+        });
       }
       await onTreeChanged();
       onSelectTopic(imported.id);
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  const handleExportFolium = async (node: TopicNode, asModule: boolean) => {
+    const safeName = node.name.replace(/[<>:"/\\|?*]/g, "_") || "folium_export";
+    const dest = await api.pickSavePath(
+      `${safeName}.folium`,
+      asModule ? "Folium Module Package" : "Folium Note Package",
+      ["folium"],
+    );
+    if (!dest) return;
+    try {
+      setErrorMsg(null);
+      await onFlushBeforeExport?.();
+      if (asModule) {
+        await api.exportFoliumModule(node.id, dest);
+      } else {
+        await api.exportFoliumPackage(node.id, dest);
+      }
     } catch (e) {
       setErrorMsg(String(e));
     }
@@ -331,6 +485,10 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
           const selected = selectedTopicId === node.id;
           const hovered = hoveredId === node.id;
           const confirming = confirmDeleteId === node.id;
+          const isCut = cutTopicId === node.id;
+          const pasteTargetForNode = getPasteTargetParentId(node.id);
+          const canPasteHere =
+            cutTopicId !== null && !isInvalidMoveTarget(cutTopicId, pasteTargetForNode);
 
           return (
             <div key={node.id} style={{ position: "relative" }}>
@@ -361,11 +519,13 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                 onDrop={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  handleDropOn(node.id);
+                  handleDropOn(pasteTargetForNode);
                 }}
                 onMouseEnter={() => setHoveredId(node.id)}
                 onMouseLeave={() => setHoveredId((prev) => (prev === node.id ? null : prev))}
                 onClick={() => {
+                  setTreeFocus({ kind: "node", id: node.id });
+                  treeContainerRef.current?.focus({ preventScroll: true });
                   if (nodeIsModule) {
                     toggleExpand(node.id);
                   }
@@ -377,54 +537,50 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                   const items: ContextMenuEntry[] = [
                     {
                       key: "open",
-                      label: "Open Note",
-                      icon: <FileText size={13} />,
+                      label: nodeIsModule ? "Open Module" : "Open Note",
+                      icon: nodeIsModule ? <FolderOpen size={13} /> : <FileText size={13} />,
                       onClick: () => onSelectTopic(node.id),
                     },
-                    {
-                      key: "new-subnote",
-                      label: "New Note Inside",
-                      icon: <FilePlus size={13} />,
-                      onClick: () => startCreate(node.id, false),
-                    },
-                    {
-                      key: "new-submodule",
-                      label: "New Sub-Module",
-                      icon: <FolderPlus size={13} />,
-                      onClick: () => startCreate(node.id, true),
-                    },
-                    {
-                      key: "import-folium-in",
-                      label: "Import .folium Note Here...",
-                      icon: <FileInput size={13} />,
-                      onClick: () => handleImportFolium(node.id),
-                    },
                   ];
-                  if (node.parent_id === null) {
+                  if (nodeIsModule) {
+                    items.push(
+                      {
+                        key: "new-subnote",
+                        label: "New Note Inside",
+                        icon: <FilePlus size={13} />,
+                        onClick: () => startCreate(node.id, false),
+                      },
+                      {
+                        key: "new-submodule",
+                        label: "New Sub-Module",
+                        icon: <FolderPlus size={13} />,
+                        onClick: () => startCreate(node.id, true),
+                      },
+                      {
+                        key: "import-folium-in",
+                        label: "Import .folium Here...",
+                        icon: <FileInput size={13} />,
+                        onClick: () => handleImportFolium(node.id),
+                      },
+                    );
+                  }
+                  items.push({
+                    key: "export-folium",
+                    label: nodeIsModule ? "Export Module (.folium)..." : "Export Note (.folium)...",
+                    icon: <Package size={13} />,
+                    onClick: () => handleExportFolium(node, nodeIsModule),
+                  });
+                  if (nodeIsModule && node.parent_id === null) {
                     items.push({
                       key: "zoom",
                       label: scopedRootId === node.id ? "Show All Notes" : "Open Module View",
                       icon: <FolderOpen size={13} />,
                       onClick: () => {
-                        setModuleIds((prev) => new Set(prev).add(node.id));
                         setScopedRootId(scopedRootId === node.id ? null : node.id);
                       },
                     });
                   }
                   items.push(
-                    {
-                      key: "toggle-type",
-                      label: moduleIds.has(node.id) ? "Mark as Note" : "Mark as Module",
-                      icon: <Folder size={13} />,
-                      onClick: () => {
-                        setModuleIds((prev) => {
-                          const next = new Set(prev);
-                          if (next.has(node.id)) next.delete(node.id);
-                          else next.add(node.id);
-                          return next;
-                        });
-                      },
-                    },
                     {
                       key: "rename",
                       label: "Rename",
@@ -434,18 +590,24 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                         setRenameText(node.name);
                       },
                     },
-                    { type: "divider", key: "d1" },
+                    { type: "divider", key: "d-clip" },
                     {
-                      key: "up",
-                      label: "Move Up",
-                      icon: <ArrowUp size={13} />,
-                      onClick: () => handleReorder(node.id, -1),
+                      key: "cut",
+                      label: "Cut",
+                      icon: <Scissors size={13} />,
+                      shortcut: "Ctrl+X",
+                      onClick: () => handleCutNode(node.id),
                     },
                     {
-                      key: "down",
-                      label: "Move Down",
-                      icon: <ArrowDown size={13} />,
-                      onClick: () => handleReorder(node.id, 1),
+                      key: "paste",
+                      label: "Paste",
+                      icon: <ClipboardPaste size={13} />,
+                      shortcut: "Ctrl+V",
+                      disabled: !canPasteHere,
+                      onClick: () => {
+                        void handlePasteInto(pasteTargetForNode);
+                        focusTree();
+                      },
                     },
                     { type: "divider", key: "d2" },
                     {
@@ -468,8 +630,13 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                   borderRadius: 6,
                   cursor: "pointer",
                   backgroundColor: selected ? "#2D2036" : hovered ? "#212121" : "transparent",
-                  border: selected ? "1px solid #4A315A" : "1px solid transparent",
+                  border: isCut
+                    ? "1px dashed #7D5B8C"
+                    : selected
+                      ? "1px solid #4A315A"
+                      : "1px solid transparent",
                   color: selected ? "#FFFFFF" : "#D4D4D4",
+                  opacity: isCut ? 0.5 : 1,
                   userSelect: "none",
                 }}
               >
@@ -477,6 +644,8 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                   onClick={(e) => {
                     if (hasExpandable) {
                       e.stopPropagation();
+                      setTreeFocus({ kind: "node", id: node.id });
+                      treeContainerRef.current?.focus({ preventScroll: true });
                       toggleExpand(node.id);
                     }
                   }}
@@ -575,13 +744,35 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                         >
                           <Edit3 size={14} />
                         </button>
-                        <button
-                          className="sidebar-action-btn"
-                          title="New Note Inside"
-                          onClick={() => startCreate(node.id, false)}
-                        >
-                          <Plus size={15} />
-                        </button>
+                        {nodeIsModule && (
+                          <button
+                            className="sidebar-action-btn"
+                            title="Add Note or Sub-Module"
+                            onClick={(e) => {
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              setCtxMenu({
+                                x: rect.left,
+                                y: rect.bottom + 4,
+                                items: [
+                                  {
+                                    key: "add-note",
+                                    label: "New Note",
+                                    icon: <FilePlus size={13} />,
+                                    onClick: () => startCreate(node.id, false),
+                                  },
+                                  {
+                                    key: "add-submodule",
+                                    label: "New Sub-Module",
+                                    icon: <FolderPlus size={13} />,
+                                    onClick: () => startCreate(node.id, true),
+                                  },
+                                ],
+                              });
+                            }}
+                          >
+                            <Plus size={15} />
+                          </button>
+                        )}
                         <button
                           className="sidebar-action-btn sidebar-action-btn--danger"
                           title="Delete"
@@ -1010,10 +1201,21 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
 
       {/* Topics / Modules Tree */}
       <div
+        ref={treeContainerRef}
+        tabIndex={0}
+        onKeyDown={handleTreeKeyDown}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) {
+            setTreeFocus({ kind: "root" });
+            treeContainerRef.current?.focus({ preventScroll: true });
+          }
+        }}
         style={{
           flex: 1,
           overflowY: "auto",
           paddingTop: 4,
+          paddingBottom: 40,
+          outline: "none",
           display: filesSectionCollapsed ? "none" : "block",
         }}
         onDragOver={(e) => e.preventDefault()}
@@ -1021,6 +1223,8 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
+          const canPasteAtRoot =
+            cutTopicId !== null && !isInvalidMoveTarget(cutTopicId, effectiveRootParentId);
           const items: ContextMenuEntry[] = [
             {
               key: "new-note",
@@ -1036,10 +1240,23 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
             },
             {
               key: "import-folium",
-              label: "Import .folium Note...",
+              label: "Import .folium Note / Module...",
               icon: <FileInput size={13} />,
               onClick: () => handleImportFolium(effectiveRootParentId),
             },
+            { type: "divider", key: "d-paste-root" },
+            {
+              key: "paste-root",
+              label: "Paste",
+              icon: <ClipboardPaste size={13} />,
+              shortcut: "Ctrl+V",
+              disabled: !canPasteAtRoot,
+              onClick: () => {
+                void handlePasteInto(effectiveRootParentId);
+                focusTree();
+              },
+            },
+            { type: "divider", key: "d-view-root" },
             {
               key: "expand-all",
               label: "Expand All Modules",

@@ -30,10 +30,12 @@ import {
   FileCode2,
   FileOutput,
   FileText,
+  Folder,
   GitBranch,
   HelpCircle,
   Image as ImageIcon,
   Italic,
+  LayoutDashboard,
   Link as LinkIcon,
   List,
   ListOrdered,
@@ -79,6 +81,7 @@ import {
 } from "../lib/markdown";
 import type {
   CopyMode,
+  ModuleSectionType,
   SectionType,
   StorageSectionType,
   StudyCapableSection,
@@ -86,6 +89,7 @@ import type {
 } from "../types";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import type { OutlineEntry } from "./KnowledgePanel";
+import { buildSubtopicsTreeMarkdown, ModuleSubtopicsView } from "./ModuleSubtopicsView";
 import { SidebarResizer } from "./SidebarResizer";
 
 const SECTION_ITEMS: { key: SectionType; label: string; icon: React.ReactNode }[] = [
@@ -93,6 +97,11 @@ const SECTION_ITEMS: { key: SectionType; label: string; icon: React.ReactNode }[
   { key: "QUESTIONS", label: "QUESTIONS", icon: <HelpCircle size={16} /> },
   { key: "RESOURCES", label: "RESOURCES", icon: <LinkIcon size={16} /> },
   { key: "SUB TOPICS", label: "SUB TOPICS", icon: <GitBranch size={16} /> },
+];
+
+const MODULE_SECTION_ITEMS: { key: ModuleSectionType; label: string; icon: React.ReactNode }[] = [
+  { key: "OVERVIEW", label: "Overview", icon: <LayoutDashboard size={16} /> },
+  { key: "SUBTOPICS", label: "Subtopics", icon: <GitBranch size={16} /> },
 ];
 
 class FoliumTableView extends TableView {
@@ -371,6 +380,10 @@ export const NoteEditorView: React.FC<Props> = ({
       ? saved
       : "NOTES";
   });
+  const [moduleSection, setModuleSection] = useState<ModuleSectionType>(() => {
+    const saved = initialAppState["active_module_section"];
+    return saved === "SUBTOPICS" ? "SUBTOPICS" : "OVERVIEW";
+  });
   const [copyModeBySection, setCopyModeBySection] = useState<
     Record<StudyCapableSection, CopyMode>
   >(() => ({
@@ -421,13 +434,24 @@ export const NoteEditorView: React.FC<Props> = ({
   const hasUnflushedVaultRef = useRef<boolean>(false);
   const lastOutlineSigRef = useRef<string>("");
   const activeKeyRef = useRef<string>("");
+  const activeTopic = activeTopicId ? topicsById.get(activeTopicId) ?? null : null;
+  const isLocked = activeTopicId ? lockedIds.includes(activeTopicId) : false;
+  const isActiveModule = Boolean(activeTopic?.is_module);
+  const isReadOnlyModuleSubtopics = isActiveModule && moduleSection === "SUBTOPICS";
+
   const activeTopicIdRef = useRef<number | null>(activeTopicId);
   const sectionRef = useRef<SectionType>(section);
-  const supportsStudyCopy = section === "NOTES" || section === "QUESTIONS";
-  const activeCopyMode: CopyMode = supportsStudyCopy ? copyModeBySection[section] : "master";
-  const effectiveSection: StorageSectionType =
-    supportsStudyCopy && activeCopyMode === "study" ? `${section}_STUDY` : section;
+  const supportsStudyCopy = !isActiveModule && (section === "NOTES" || section === "QUESTIONS");
+  const activeCopyMode: CopyMode = supportsStudyCopy
+    ? copyModeBySection[section as StudyCapableSection]
+    : "master";
+  const effectiveSection: StorageSectionType = isActiveModule
+    ? "OVERVIEW"
+    : supportsStudyCopy && activeCopyMode === "study"
+      ? `${section}_STUDY`
+      : section;
   const effectiveSectionRef = useRef<StorageSectionType>(effectiveSection);
+  const isReadOnlyModuleSubtopicsRef = useRef<boolean>(isReadOnlyModuleSubtopics);
   const viewModeRef = useRef<"canvas" | "raw" | "split">(viewMode);
   const editorRef = useRef<Editor | null>(null);
   const blockLineRangesRef = useRef<BlockLineRange[]>([]);
@@ -438,6 +462,7 @@ export const NoteEditorView: React.FC<Props> = ({
   activeTopicIdRef.current = activeTopicId;
   sectionRef.current = section;
   effectiveSectionRef.current = effectiveSection;
+  isReadOnlyModuleSubtopicsRef.current = isReadOnlyModuleSubtopics;
   viewModeRef.current = viewMode;
 
   const pendingDirtyRef = useRef<{
@@ -452,8 +477,11 @@ export const NoteEditorView: React.FC<Props> = ({
   } | null>(null);
 
   useEffect(() => {
-    onPersistState({ active_note_section: section });
-  }, [section, onPersistState]);
+    onPersistState({
+      active_note_section: section,
+      active_module_section: moduleSection,
+    });
+  }, [section, moduleSection, onPersistState]);
 
   useEffect(() => {
     onPersistState({
@@ -493,9 +521,6 @@ export const NoteEditorView: React.FC<Props> = ({
     obs.observe(ta);
     return () => obs.disconnect();
   }, [viewMode, splitRatio]);
-
-  const activeTopic = activeTopicId ? topicsById.get(activeTopicId) ?? null : null;
-  const isLocked = activeTopicId ? lockedIds.includes(activeTopicId) : false;
 
   useEffect(() => {
     onOverlayOpenChange?.(showColumnMenu);
@@ -884,8 +909,8 @@ export const NoteEditorView: React.FC<Props> = ({
 
   useEffect(() => {
     if (!editor) return;
-    editor.setEditable(!isLocked);
-  }, [editor, isLocked]);
+    editor.setEditable(!isLocked && !isReadOnlyModuleSubtopics);
+  }, [editor, isLocked, isReadOnlyModuleSubtopics]);
 
   useEffect(() => {
     if (!editor) return;
@@ -907,6 +932,14 @@ export const NoteEditorView: React.FC<Props> = ({
 
   useEffect(() => {
     if (!editor || activeTopicId === null) {
+      isNoteLoadedRef.current = false;
+      lastOutlineSigRef.current = "";
+      onOutlineChange([]);
+      return;
+    }
+    if (isReadOnlyModuleSubtopics) {
+      void flushPendingSave();
+      activeKeyRef.current = `${activeTopicId}:SUBTOPICS`;
       isNoteLoadedRef.current = false;
       lastOutlineSigRef.current = "";
       onOutlineChange([]);
@@ -994,6 +1027,7 @@ export const NoteEditorView: React.FC<Props> = ({
   }, [
     activeTopicId,
     effectiveSection,
+    isReadOnlyModuleSubtopics,
     editor,
     extractOutline,
     updateQaStats,
@@ -1060,6 +1094,7 @@ export const NoteEditorView: React.FC<Props> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isReadOnlyModuleSubtopicsRef.current) return;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
         if (!activeTopicId) return;
         e.preventDefault();
@@ -1309,13 +1344,19 @@ export const NoteEditorView: React.FC<Props> = ({
     await flushPendingSave();
     const topic = topicsById.get(targetTopicId);
     const title = topic?.name ?? "note";
-    const defaultName = `${title.replace(/[<>:"/\\|?*]/g, "_")}_${effectiveSection.toLowerCase()}.md`;
+    const targetExportSec: StorageSectionType = topic?.is_module ? "OVERVIEW" : effectiveSection;
+    const defaultName = `${title.replace(/[<>:"/\\|?*]/g, "_")}_${targetExportSec.toLowerCase()}.md`;
     const dest = await api.pickSavePath(defaultName, "Markdown", ["md"]);
     if (!dest) return;
 
     const jsonDoc = editor?.getJSON();
-    if (targetTopicId !== activeTopicId || !jsonDoc) {
-      const otherNote = await api.getNote(targetTopicId, effectiveSection);
+    if (
+      targetTopicId !== activeTopicId ||
+      isReadOnlyModuleSubtopics ||
+      (Boolean(topic?.is_module) && effectiveSection !== "OVERVIEW") ||
+      !jsonDoc
+    ) {
+      const otherNote = await api.getNote(targetTopicId, targetExportSec);
       const html = otherNote?.content ?? "";
       await api.exportTextFile(dest, `# ${title}\n\n${html}`, []);
       setSaveStatus("Exported MD");
@@ -1330,10 +1371,26 @@ export const NoteEditorView: React.FC<Props> = ({
     await flushPendingSave();
     const topic = topicsById.get(targetTopicId);
     const title = topic?.name ?? "note";
+    let hasChildren = false;
+    for (const t of topicsById.values()) {
+      if (t.parent_id === targetTopicId) {
+        hasChildren = true;
+        break;
+      }
+    }
+    const asModule = Boolean(topic?.is_module) || hasChildren;
     const defaultName = `${title.replace(/[<>:"/\\|?*]/g, "_")}.folium`;
-    const dest = await api.pickSavePath(defaultName, "Folium Note Package", ["folium"]);
+    const dest = await api.pickSavePath(
+      defaultName,
+      asModule ? "Folium Module Package" : "Folium Note Package",
+      ["folium"],
+    );
     if (!dest) return;
-    await api.exportFoliumPackage(targetTopicId, dest);
+    if (asModule) {
+      await api.exportFoliumModule(targetTopicId, dest);
+    } else {
+      await api.exportFoliumPackage(targetTopicId, dest);
+    }
     setSaveStatus("Exported .folium");
   };
 
@@ -1672,6 +1729,7 @@ ${body}
   };
 
   const openCanvasContextMenu = (e: React.MouseEvent) => {
+    if (isReadOnlyModuleSubtopicsRef.current) return;
     e.preventDefault();
     e.stopPropagation();
     if (!editor) return;
@@ -2088,7 +2146,13 @@ ${body}
   };
 
   const RAW_LINE_HEIGHT = 22;
-  const rawLines = useMemo(() => rawMarkdown.split("\n"), [rawMarkdown]);
+  const displayedRawMarkdown = useMemo(() => {
+    if (isReadOnlyModuleSubtopics && activeTopic) {
+      return buildSubtopicsTreeMarkdown(activeTopic, topicsById);
+    }
+    return rawMarkdown;
+  }, [isReadOnlyModuleSubtopics, activeTopic, topicsById, rawMarkdown]);
+  const rawLines = useMemo(() => displayedRawMarkdown.split("\n"), [displayedRawMarkdown]);
 
   useLayoutEffect(() => {
     const mirror = rawMirrorRef.current;
@@ -2225,6 +2289,7 @@ ${body}
 
   const handleRawMarkdownChange = useCallback(
     (nextMd: string) => {
+      if (isReadOnlyModuleSubtopicsRef.current) return;
       setRawMarkdown(nextMd);
       const tId = activeTopicIdRef.current;
       const sec = effectiveSectionRef.current;
@@ -2241,6 +2306,10 @@ ${body}
 
   const handleSetViewMode = useCallback(
     (mode: "canvas" | "raw" | "split") => {
+      if (isReadOnlyModuleSubtopicsRef.current) {
+        setViewMode(mode);
+        return;
+      }
       if (pendingRawRef.current) {
         const r = pendingRawRef.current;
         applyRawToEditor(r.topicId, r.section, r.md, false);
@@ -2288,7 +2357,9 @@ ${body}
       {/* Breadcrumb Bar (matching EditorTabs top bar) */}
       <div
         style={{
-          padding: "8px 15px 8px 15px",
+          height: 44,
+          minHeight: 44,
+          padding: "0 15px",
           backgroundColor: "#121212",
           display: "flex",
           alignItems: "center",
@@ -2477,6 +2548,9 @@ ${body}
                   position: "relative",
                 }}
               >
+                {t.is_module && (
+                  <Folder size={12} style={{ color: "#B48EAD", flexShrink: 0 }} />
+                )}
                 {pinned && <Pin size={11} style={{ color: "#b48ead", flexShrink: 0 }} />}
                 {locked && <Lock size={11} style={{ color: "#ebcb8b", flexShrink: 0 }} />}
                 <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -2626,6 +2700,8 @@ ${body}
               gap: 4,
               flexWrap: "wrap",
               flexShrink: 0,
+              opacity: isReadOnlyModuleSubtopics ? 0.45 : 1,
+              pointerEvents: isReadOnlyModuleSubtopics ? "none" : "auto",
             }}
           >
             {([1, 2, 3, 4, 5, 6] as const).map((lvl) => (
@@ -2862,32 +2938,59 @@ ${body}
                 backgroundColor: "#121212",
               }}
             >
-              {SECTION_ITEMS.map((item) => {
-                const active = section === item.key;
-                return (
-                  <button
-                    className="section-rail-btn"
-                    key={item.key}
-                    title={item.label}
-                    onClick={() => setSection(item.key)}
-                    style={{
-                      width: 50,
-                      height: 50,
-                      border: "none",
-                      borderLeft: active ? "3px solid #B48EAD" : "3px solid transparent",
-                      backgroundColor: active ? "#2D2036" : "transparent",
-                      color: active ? "#B48EAD" : "#FFFFFF",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      cursor: "pointer",
-                      padding: 0,
-                    }}
-                  >
-                    {item.icon}
-                  </button>
-                );
-              })}
+              {isActiveModule
+                ? MODULE_SECTION_ITEMS.map((item) => {
+                    const active = moduleSection === item.key;
+                    return (
+                      <button
+                        className="section-rail-btn"
+                        key={item.key}
+                        title={item.label}
+                        onClick={() => setModuleSection(item.key)}
+                        style={{
+                          width: 50,
+                          height: 50,
+                          border: "none",
+                          borderLeft: active ? "3px solid #B48EAD" : "3px solid transparent",
+                          backgroundColor: active ? "#2D2036" : "transparent",
+                          color: active ? "#B48EAD" : "#FFFFFF",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          cursor: "pointer",
+                          padding: 0,
+                        }}
+                      >
+                        {item.icon}
+                      </button>
+                    );
+                  })
+                : SECTION_ITEMS.map((item) => {
+                    const active = section === item.key;
+                    return (
+                      <button
+                        className="section-rail-btn"
+                        key={item.key}
+                        title={item.label}
+                        onClick={() => setSection(item.key)}
+                        style={{
+                          width: 50,
+                          height: 50,
+                          border: "none",
+                          borderLeft: active ? "3px solid #B48EAD" : "3px solid transparent",
+                          backgroundColor: active ? "#2D2036" : "transparent",
+                          color: active ? "#B48EAD" : "#FFFFFF",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          cursor: "pointer",
+                          padding: 0,
+                        }}
+                      >
+                        {item.icon}
+                      </button>
+                    );
+                  })}
             </div>
 
             {/* Canvas Stack */}
@@ -2953,7 +3056,7 @@ ${body}
           )}
 
           {/* Questions Q&A Deck Controls Bar */}
-          {section === "QUESTIONS" && (
+          {!isActiveModule && section === "QUESTIONS" && (
             <div
               data-testid="questions-deck-bar"
               style={{
@@ -3043,7 +3146,7 @@ ${body}
           )}
 
           {/* Contextual Column Layout Bar when cursor is inside a multi-column layout */}
-          {inColumns && editor && (
+          {!isReadOnlyModuleSubtopics && viewMode !== "raw" && inColumns && editor && (
             <div
               style={{
                 padding: "4px 16px",
@@ -3121,7 +3224,7 @@ ${body}
           )}
 
           {/* Contextual Table Controls Bar when cursor is inside a table */}
-          {inTable && editor && (
+          {!isReadOnlyModuleSubtopics && viewMode !== "raw" && inTable && editor && (
             <div
               style={{
                 padding: "4px 16px",
@@ -3181,7 +3284,7 @@ ${body}
           )}
 
           {/* Find & Replace Bar */}
-          {showFind && (
+          {showFind && !isReadOnlyModuleSubtopics && (
             <div
               style={{
                 padding: "6px 16px",
@@ -3264,13 +3367,15 @@ ${body}
                   <span style={{ color: "#B48EAD", fontWeight: 700, letterSpacing: 0.6 }}>
                     CANVAS PREVIEW
                   </span>
-                  <span style={{ color: "#666666" }}>Synchronized</span>
+                  <span style={{ color: "#666666" }}>
+                    {isReadOnlyModuleSubtopics ? "Read-only" : "Synchronized"}
+                  </span>
                 </div>
               )}
               <div
                 ref={canvasScrollRef}
                 onScroll={handleCanvasScroll}
-                onMouseDownCapture={handleCanvasEmptySpaceMouseDown}
+                onMouseDownCapture={isReadOnlyModuleSubtopics ? undefined : handleCanvasEmptySpaceMouseDown}
                 onContextMenu={openCanvasContextMenu}
                 style={{
                   flex: 1,
@@ -3295,12 +3400,20 @@ ${body}
                     </h1>
                   </div>
 
-                  <div
-                    className={section === "QUESTIONS" ? "folium-questions-host" : undefined}
-                    data-quiz-mode={section === "QUESTIONS" && quizMode ? "true" : "false"}
-                  >
-                    <EditorContent editor={editor} />
-                  </div>
+                  {isReadOnlyModuleSubtopics ? (
+                    <ModuleSubtopicsView
+                      rootTopic={activeTopic}
+                      topicsById={topicsById}
+                      onSelectTopic={onSelectTopic}
+                    />
+                  ) : (
+                    <div
+                      className={section === "QUESTIONS" ? "folium-questions-host" : undefined}
+                      data-quiz-mode={section === "QUESTIONS" && quizMode ? "true" : "false"}
+                    >
+                      <EditorContent editor={editor} />
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -3345,14 +3458,18 @@ ${body}
                       RAW MARKDOWN
                     </span>
                     <span style={{ color: "#666666" }}>
-                      {isLocked ? "Read-only (Locked)" : "Live 2-way sync"}
+                      {isReadOnlyModuleSubtopics
+                        ? "Read-only (Auto-generated)"
+                        : isLocked
+                          ? "Read-only (Locked)"
+                          : "Live 2-way sync"}
                     </span>
                   </div>
                   <button
                     type="button"
                     className="icon-hover-btn"
                     title="Copy Raw Markdown"
-                    onClick={() => navigator.clipboard.writeText(rawMarkdown).catch(() => {})}
+                    onClick={() => navigator.clipboard.writeText(displayedRawMarkdown).catch(() => {})}
                     style={{
                       height: 20,
                       padding: "0 7px",
@@ -3433,14 +3550,14 @@ ${body}
 
                     <textarea
                       ref={rawTextareaRef}
-                      value={rawMarkdown}
-                      readOnly={isLocked}
+                      value={displayedRawMarkdown}
+                      readOnly={isLocked || isReadOnlyModuleSubtopics}
                       spellCheck={false}
                       aria-label="Raw Markdown Editor"
                       onChange={(e) => handleRawMarkdownChange(e.target.value)}
                       onScroll={handleRawScroll}
                       onKeyDown={(e) => {
-                        if (e.key === "Tab" && !isLocked) {
+                        if (e.key === "Tab" && !isLocked && !isReadOnlyModuleSubtopics) {
                           e.preventDefault();
                           const ta = e.currentTarget;
                           const start = ta.selectionStart;
@@ -3492,12 +3609,14 @@ ${body}
             }}
           >
             <span>
-              {supportsStudyCopy
-                ? `${section} · ${activeCopyMode === "study" ? "Study Copy" : "Master"}`
-                : section}
+              {isActiveModule
+                ? `MODULE · ${moduleSection === "SUBTOPICS" ? "SUBTOPICS (Read-only)" : "OVERVIEW"}`
+                : supportsStudyCopy
+                  ? `${section} · ${activeCopyMode === "study" ? "Study Copy" : "Master"}`
+                  : section}
             </span>
             <span>
-              {wordCount} words · {saveStatus}
+              {isReadOnlyModuleSubtopics ? "Automatic tree view" : `${wordCount} words · ${saveStatus}`}
             </span>
           </div>
             </div>

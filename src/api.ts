@@ -11,8 +11,8 @@ import type {
 
 export const api = {
   listTopicsTree: () => invoke<TopicsTreeResponse>("list_topics_tree"),
-  createTopic: (name: string, parentId: number | null = null) =>
-    invoke<number>("create_topic", { name, parentId }),
+  createTopic: (name: string, parentId: number | null = null, isModule = false) =>
+    invoke<number>("create_topic", { name, parentId, isModule }),
   renameTopic: (id: number, newName: string) =>
     invoke<void>("rename_topic", { id, newName }),
   deleteTopic: (id: number) => invoke<number[]>("delete_topic", { id }),
@@ -38,8 +38,13 @@ export const api = {
     invoke<void>("flush_vault", { topicId: topicId ?? null }),
   exportFoliumPackage: (topicId: number, destPath: string) =>
     invoke<void>("export_folium_package", { topicId, destPath }),
+  exportFoliumModule: (topicId: number, destPath: string) =>
+    invoke<void>("export_folium_module", { topicId, destPath }),
   importFoliumPackage: (srcPath: string, parentId: number | null = null) =>
-    invoke<{ id: number; name: string }>("import_folium_package", { srcPath, parentId }),
+    invoke<{ id: number; name: string; imported_module_ids: number[] }>(
+      "import_folium_package",
+      { srcPath, parentId },
+    ),
   searchNotes: (query: string, sectionFilter: string) =>
     invoke<SearchResult[]>("search_notes", { query, sectionFilter }),
 

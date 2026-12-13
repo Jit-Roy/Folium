@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-pub const ALL_SECTIONS: [&str; 4] = ["NOTES", "QUESTIONS", "RESOURCES", "SUB TOPICS"];
+pub const ALL_SECTIONS: [&str; 5] = ["NOTES", "QUESTIONS", "RESOURCES", "SUB TOPICS", "OVERVIEW"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct VaultReference {
@@ -29,12 +29,29 @@ pub struct VaultManifest {
     pub tags: Vec<String>,
     pub references: Vec<VaultReference>,
     pub updated_at: String,
+    #[serde(default)]
+    pub is_module: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct VaultContent {
     pub notes: HashMap<String, String>,
     pub tasks: Vec<VaultTask>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleBundleNode {
+    pub index: usize,
+    pub parent_index: Option<usize>,
+    pub is_module: bool,
+    pub order_index: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleBundleManifest {
+    pub format_version: u32,
+    pub root_name: String,
+    pub nodes: Vec<ModuleBundleNode>,
 }
 
 pub fn get_topic_uuid(conn: &Connection, topic_id: i64) -> Result<String, String> {
@@ -565,17 +582,15 @@ fn load_all_sections_map_from_sqlite(
     Ok(map)
 }
 
-fn read_folium_archive(
-    folium_path: &Path,
+fn read_folium_archive_prefixed(
+    archive: &mut ZipArchive<std::fs::File>,
+    prefix: &str,
     extract_assets_to: Option<&Path>,
 ) -> Result<(VaultManifest, VaultContent), String> {
-    let file = std::fs::File::open(folium_path).map_err(|e| e.to_string())?;
-    let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
-
     let mut manifest_str = String::new();
     {
         let mut entry = archive
-            .by_name("manifest.json")
+            .by_name(&format!("{}manifest.json", prefix))
             .map_err(|e| format!("Invalid .folium package (missing manifest.json): {}", e))?;
         entry.read_to_string(&mut manifest_str).map_err(|e| e.to_string())?;
     }
@@ -585,7 +600,7 @@ fn read_folium_archive(
     let mut content_str = String::new();
     {
         let mut entry = archive
-            .by_name("content.json")
+            .by_name(&format!("{}content.json", prefix))
             .map_err(|e| format!("Invalid .folium package (missing content.json): {}", e))?;
         entry.read_to_string(&mut content_str).map_err(|e| e.to_string())?;
     }
@@ -593,11 +608,12 @@ fn read_folium_archive(
         serde_json::from_str(&content_str).map_err(|e| format!("Invalid content.json: {}", e))?;
 
     if let Some(dest_dir) = extract_assets_to {
+        let assets_prefix = format!("{}assets/", prefix);
         let _ = std::fs::create_dir_all(dest_dir);
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
             let name = entry.name().to_string();
-            if name.starts_with("assets/") && !entry.is_dir() {
+            if name.starts_with(&assets_prefix) && !entry.is_dir() {
                 if let Some(fname) = Path::new(&name).file_name() {
                     let target = dest_dir.join(fname);
                     if !target.exists() {
@@ -611,6 +627,15 @@ fn read_folium_archive(
     }
 
     Ok((manifest, content))
+}
+
+fn read_folium_archive(
+    folium_path: &Path,
+    extract_assets_to: Option<&Path>,
+) -> Result<(VaultManifest, VaultContent), String> {
+    let file = std::fs::File::open(folium_path).map_err(|e| e.to_string())?;
+    let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
+    read_folium_archive_prefixed(&mut archive, "", extract_assets_to)
 }
 
 pub fn load_section_from_vault_or_cache(
@@ -661,21 +686,35 @@ pub fn load_section_from_vault_or_cache(
     Ok(hydrate_html_from_topic_dir(&cached.unwrap_or_default(), &t_dir))
 }
 
-pub fn pack_topic_to_path(
+struct PreparedTopicPackage {
+    manifest: VaultManifest,
+    content: VaultContent,
+    assets: Vec<String>,
+    t_dir: PathBuf,
+    draft_path: PathBuf,
+}
+
+fn prepare_topic_package(
     conn: &Connection,
     vault_dir: &Path,
     uploads_dir: &Path,
     topic_id: i64,
-    dest_path: &Path,
-    remove_draft_if_vault: bool,
-) -> Result<(), String> {
-    let (uuid, name, updated_at): (String, String, String) = conn
+) -> Result<PreparedTopicPackage, String> {
+    let (uuid, name, updated_at, is_mod_col): (String, String, String, i64) = conn
         .query_row(
-            "SELECT COALESCE(uuid, ''), name, COALESCE(updated_at, '') FROM topics WHERE id = ?1",
+            "SELECT COALESCE(uuid, ''), name, COALESCE(updated_at, ''), COALESCE(is_module, 0) FROM topics WHERE id = ?1",
             [topic_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .map_err(|e| e.to_string())?;
+    let has_children: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM topic_hierarchy WHERE parent_id = ?1)",
+            [topic_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    let is_module = is_mod_col != 0 || has_children;
     let uuid = if uuid.trim().is_empty() {
         get_topic_uuid(conn, topic_id)?
     } else {
@@ -769,16 +808,222 @@ pub fn pack_topic_to_path(
 
     let manifest = VaultManifest {
         format_version: 1,
-        uuid: uuid.clone(),
+        uuid,
         name,
         tags,
         references,
         updated_at,
+        is_module,
     };
 
     let content = VaultContent {
         notes: portable_notes,
         tasks,
+    };
+
+    let mut sorted_assets: Vec<String> = all_assets.into_iter().collect();
+    sorted_assets.sort();
+
+    Ok(PreparedTopicPackage {
+        manifest,
+        content,
+        assets: sorted_assets,
+        t_dir,
+        draft_path,
+    })
+}
+
+fn write_package_to_zip(
+    zip: &mut ZipWriter<std::fs::File>,
+    prefix: &str,
+    pkg: &PreparedTopicPackage,
+) -> Result<(), String> {
+    let json_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let asset_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+
+    zip.start_file(format!("{}manifest.json", prefix), json_opts)
+        .map_err(|e| e.to_string())?;
+    let m_bytes = serde_json::to_vec_pretty(&pkg.manifest).map_err(|e| e.to_string())?;
+    zip.write_all(&m_bytes).map_err(|e| e.to_string())?;
+
+    zip.start_file(format!("{}content.json", prefix), json_opts)
+        .map_err(|e| e.to_string())?;
+    let c_bytes = serde_json::to_vec(&pkg.content).map_err(|e| e.to_string())?;
+    zip.write_all(&c_bytes).map_err(|e| e.to_string())?;
+
+    for fname in &pkg.assets {
+        let asset_file = pkg.t_dir.join(fname);
+        if asset_file.exists() && asset_file.is_file() {
+            if let Ok(bytes) = std::fs::read(&asset_file) {
+                zip.start_file(format!("{}assets/{}", prefix, fname), asset_opts)
+                    .map_err(|e| e.to_string())?;
+                zip.write_all(&bytes).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+pub fn pack_topic_to_path(
+    conn: &Connection,
+    vault_dir: &Path,
+    uploads_dir: &Path,
+    topic_id: i64,
+    dest_path: &Path,
+    remove_draft_if_vault: bool,
+) -> Result<(), String> {
+    let pkg = prepare_topic_package(conn, vault_dir, uploads_dir, topic_id)?;
+
+    if let Some(parent) = dest_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let tmp_path = dest_path.with_extension("folium.tmp");
+    {
+        let file = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+        let mut zip = ZipWriter::new(file);
+        write_package_to_zip(&mut zip, "", &pkg)?;
+        zip.finish().map_err(|e| e.to_string())?;
+    }
+
+    if dest_path.exists() {
+        let _ = std::fs::remove_file(dest_path);
+    }
+    std::fs::rename(&tmp_path, dest_path).map_err(|e| e.to_string())?;
+
+    if remove_draft_if_vault && pkg.draft_path.exists() {
+        let _ = std::fs::remove_file(&pkg.draft_path);
+    }
+
+    Ok(())
+}
+
+fn load_persisted_module_ids(conn: &Connection) -> HashSet<i64> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_state WHERE key = 'notes_module_ids'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    raw.and_then(|s| serde_json::from_str::<Vec<i64>>(&s).ok())
+        .map(|v| v.into_iter().collect())
+        .unwrap_or_default()
+}
+
+pub fn pack_module_to_path(
+    conn: &Connection,
+    vault_dir: &Path,
+    uploads_dir: &Path,
+    root_topic_id: i64,
+    dest_path: &Path,
+) -> Result<(), String> {
+    let root_name: String = conn
+        .query_row(
+            "SELECT name FROM topics WHERE id = ?1 AND is_deleted = 0",
+            [root_topic_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let mut topic_order: HashMap<i64, i64> = HashMap::new();
+    let mut db_modules: HashSet<i64> = HashSet::new();
+    let mut t_stmt = conn
+        .prepare("SELECT id, order_index, COALESCE(is_module, 0) FROM topics WHERE is_deleted = 0 ORDER BY order_index ASC, id ASC")
+        .map_err(|e| e.to_string())?;
+    let t_rows = t_stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))
+        .map_err(|e| e.to_string())?;
+    for r in t_rows {
+        let (tid, ord, is_mod) = r.map_err(|e| e.to_string())?;
+        topic_order.insert(tid, ord);
+        if is_mod != 0 {
+            db_modules.insert(tid);
+        }
+    }
+
+    let mut children_map: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut h_stmt = conn
+        .prepare(
+            "SELECT h.parent_id, h.child_id
+             FROM topic_hierarchy h
+             JOIN topics t ON t.id = h.child_id
+             WHERE t.is_deleted = 0
+             ORDER BY t.order_index ASC, t.id ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let h_rows = h_stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+        .map_err(|e| e.to_string())?;
+    for r in h_rows {
+        let (p, c) = r.map_err(|e| e.to_string())?;
+        children_map.entry(p).or_default().push(c);
+    }
+
+    let mut known_modules = load_persisted_module_ids(conn);
+    known_modules.extend(db_modules);
+    let mut collected: Vec<(i64, ModuleBundleNode)> = Vec::new();
+    let mut seen = HashSet::new();
+
+    fn collect_subtree(
+        topic_id: i64,
+        parent_index: Option<usize>,
+        children_map: &HashMap<i64, Vec<i64>>,
+        topic_order: &HashMap<i64, i64>,
+        known_modules: &HashSet<i64>,
+        seen: &mut HashSet<i64>,
+        collected: &mut Vec<(i64, ModuleBundleNode)>,
+    ) {
+        if !seen.insert(topic_id) {
+            return;
+        }
+        let kids = children_map.get(&topic_id);
+        let has_kids = kids.map(|k| !k.is_empty()).unwrap_or(false);
+        let is_module =
+            parent_index.is_none() || has_kids || known_modules.contains(&topic_id);
+        let idx = collected.len();
+        collected.push((
+            topic_id,
+            ModuleBundleNode {
+                index: idx,
+                parent_index,
+                is_module,
+                order_index: *topic_order.get(&topic_id).unwrap_or(&0),
+            },
+        ));
+        if let Some(child_ids) = kids {
+            for &cid in child_ids {
+                collect_subtree(
+                    cid,
+                    Some(idx),
+                    children_map,
+                    topic_order,
+                    known_modules,
+                    seen,
+                    collected,
+                );
+            }
+        }
+    }
+
+    collect_subtree(
+        root_topic_id,
+        None,
+        &children_map,
+        &topic_order,
+        &known_modules,
+        &mut seen,
+        &mut collected,
+    );
+
+    let bundle_nodes: Vec<ModuleBundleNode> = collected.iter().map(|(_, n)| n.clone()).collect();
+    let bundle_manifest = ModuleBundleManifest {
+        format_version: 2,
+        root_name,
+        nodes: bundle_nodes,
     };
 
     if let Some(parent) = dest_path.parent() {
@@ -789,33 +1034,18 @@ pub fn pack_topic_to_path(
     {
         let file = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
         let mut zip = ZipWriter::new(file);
+        let json_opts =
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
-        let json_opts = SimpleFileOptions::default()
-            .compression_method(CompressionMethod::Deflated);
-        let asset_opts = SimpleFileOptions::default()
-            .compression_method(CompressionMethod::Stored);
-
-        zip.start_file("manifest.json", json_opts)
+        zip.start_file("module.json", json_opts)
             .map_err(|e| e.to_string())?;
-        let m_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
-        zip.write_all(&m_bytes).map_err(|e| e.to_string())?;
+        let bm_bytes = serde_json::to_vec_pretty(&bundle_manifest).map_err(|e| e.to_string())?;
+        zip.write_all(&bm_bytes).map_err(|e| e.to_string())?;
 
-        zip.start_file("content.json", json_opts)
-            .map_err(|e| e.to_string())?;
-        let c_bytes = serde_json::to_vec(&content).map_err(|e| e.to_string())?;
-        zip.write_all(&c_bytes).map_err(|e| e.to_string())?;
-
-        let mut sorted_assets: Vec<String> = all_assets.into_iter().collect();
-        sorted_assets.sort();
-        for fname in sorted_assets {
-            let asset_file = t_dir.join(&fname);
-            if asset_file.exists() && asset_file.is_file() {
-                if let Ok(bytes) = std::fs::read(&asset_file) {
-                    zip.start_file(format!("assets/{}", fname), asset_opts)
-                        .map_err(|e| e.to_string())?;
-                    zip.write_all(&bytes).map_err(|e| e.to_string())?;
-                }
-            }
+        for (tid, node) in &collected {
+            let pkg = prepare_topic_package(conn, vault_dir, uploads_dir, *tid)?;
+            let prefix = format!("nodes/{}/", node.index);
+            write_package_to_zip(&mut zip, &prefix, &pkg)?;
         }
 
         zip.finish().map_err(|e| e.to_string())?;
@@ -825,10 +1055,6 @@ pub fn pack_topic_to_path(
         let _ = std::fs::remove_file(dest_path);
     }
     std::fs::rename(&tmp_path, dest_path).map_err(|e| e.to_string())?;
-
-    if remove_draft_if_vault && draft_path.exists() {
-        let _ = std::fs::remove_file(&draft_path);
-    }
 
     Ok(())
 }
@@ -858,15 +1084,18 @@ pub fn delete_topic_vault(vault_dir: &Path, uploads_dir: &Path, uuid: &str) {
     }
 }
 
-pub fn import_folium_package_file(
+fn insert_imported_topic(
     conn: &Connection,
     vault_dir: &Path,
     uploads_dir: &Path,
-    src_path: &Path,
+    archive: &mut ZipArchive<std::fs::File>,
+    prefix: &str,
+    fallback_name: &str,
+    manifest: &VaultManifest,
+    content: &VaultContent,
     parent_id: Option<i64>,
-) -> Result<(i64, String), String> {
-    let (manifest, content) = read_folium_archive(src_path, None)?;
-
+    is_module: bool,
+) -> Result<(i64, String, Option<i64>), String> {
     let existing_uuid_conflict: Option<i64> = conn
         .query_row(
             "SELECT id FROM topics WHERE uuid = ?1 LIMIT 1",
@@ -883,11 +1112,7 @@ pub fn import_folium_package_file(
     };
 
     let base_name = if manifest.name.trim().is_empty() {
-        src_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Imported Note")
-            .to_string()
+        fallback_name.to_string()
     } else {
         manifest.name.trim().to_string()
     };
@@ -897,7 +1122,7 @@ pub fn import_folium_package_file(
     loop {
         let exists: bool = conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM topics WHERE name = ?1 AND is_deleted = 0)",
+                "SELECT EXISTS(SELECT 1 FROM topics WHERE name = ?1)",
                 [&final_name],
                 |r| r.get(0),
             )
@@ -933,9 +1158,10 @@ pub fn import_folium_package_file(
             .unwrap_or(0),
     };
 
+    let is_mod_flag: i64 = if is_module { 1 } else { 0 };
     conn.execute(
-        "INSERT INTO topics (name, uuid, is_deleted, order_index) VALUES (?1, ?2, 0, ?3)",
-        params![final_name, final_uuid, order_index],
+        "INSERT INTO topics (name, uuid, is_deleted, order_index, is_module) VALUES (?1, ?2, 0, ?3, ?4)",
+        params![final_name, final_uuid, order_index, is_mod_flag],
     )
     .map_err(|e| e.to_string())?;
     let new_topic_id = conn.last_insert_rowid();
@@ -946,10 +1172,12 @@ pub fn import_folium_package_file(
             params![pid, new_topic_id],
         )
         .map_err(|e| e.to_string())?;
+        conn.execute("UPDATE topics SET is_module = 1 WHERE id = ?1", [pid])
+            .map_err(|e| e.to_string())?;
     }
 
     let t_dir = topic_uploads_dir(uploads_dir, &final_uuid);
-    let _ = read_folium_archive(src_path, Some(&t_dir))?;
+    let _ = read_folium_archive_prefixed(archive, prefix, Some(&t_dir))?;
 
     let mut notes_note_id: Option<i64> = None;
     for sec in ALL_SECTIONS {
@@ -989,21 +1217,34 @@ pub fn import_folium_package_file(
         );
     }
 
-    // Re-link cross-note references by UUID first, then case-insensitive name match
-    if !manifest.references.is_empty() {
-        let note_id = match notes_note_id {
-            Some(nid) => nid,
-            None => {
-                conn.execute(
-                    "INSERT INTO notes (topic_id, section_type, content, is_daily) VALUES (?1, 'NOTES', '', 0)",
-                    params![new_topic_id],
-                )
-                .map_err(|e| e.to_string())?;
-                conn.last_insert_rowid()
-            }
-        };
-        for r in &manifest.references {
-            let target_id: Option<i64> = if !r.target_uuid.trim().is_empty() {
+    pack_topic_vault(conn, vault_dir, uploads_dir, new_topic_id)?;
+    Ok((new_topic_id, final_name, notes_note_id))
+}
+
+fn relink_imported_references(
+    conn: &Connection,
+    topic_id: i64,
+    notes_note_id: Option<i64>,
+    references: &[VaultReference],
+    uuid_remap: &HashMap<String, i64>,
+) -> Result<(), String> {
+    if references.is_empty() {
+        return Ok(());
+    }
+    let note_id = match notes_note_id {
+        Some(nid) => nid,
+        None => {
+            conn.execute(
+                "INSERT INTO notes (topic_id, section_type, content, is_daily) VALUES (?1, 'NOTES', '', 0)",
+                params![topic_id],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.last_insert_rowid()
+        }
+    };
+    for r in references {
+        let target_id: Option<i64> = if !r.target_uuid.trim().is_empty() {
+            uuid_remap.get(&r.target_uuid).copied().or_else(|| {
                 conn.query_row(
                     "SELECT id FROM topics WHERE uuid = ?1 AND is_deleted = 0 LIMIT 1",
                     [&r.target_uuid],
@@ -1012,31 +1253,140 @@ pub fn import_folium_package_file(
                 .optional()
                 .ok()
                 .flatten()
-            } else {
-                None
-            }
-            .or_else(|| {
-                conn.query_row(
-                    "SELECT id FROM topics WHERE LOWER(name) = LOWER(?1) AND is_deleted = 0 LIMIT 1",
-                    [&r.target_name],
-                    |row| row.get(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-            });
+            })
+        } else {
+            None
+        }
+        .or_else(|| {
+            conn.query_row(
+                "SELECT id FROM topics WHERE LOWER(name) = LOWER(?1) AND is_deleted = 0 LIMIT 1",
+                [&r.target_name],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+        });
 
-            if let Some(tid) = target_id {
-                let _ = conn.execute(
-                    "INSERT INTO note_references (note_id, referenced_topic_id) VALUES (?1, ?2)",
-                    params![note_id, tid],
-                );
-            }
+        if let Some(tid) = target_id {
+            let _ = conn.execute(
+                "INSERT INTO note_references (note_id, referenced_topic_id) VALUES (?1, ?2)",
+                params![note_id, tid],
+            );
         }
     }
+    Ok(())
+}
 
-    pack_topic_vault(conn, vault_dir, uploads_dir, new_topic_id)?;
-    Ok((new_topic_id, final_name))
+pub fn import_folium_package_file(
+    conn: &Connection,
+    vault_dir: &Path,
+    uploads_dir: &Path,
+    src_path: &Path,
+    parent_id: Option<i64>,
+) -> Result<(i64, String, Vec<i64>), String> {
+    let fallback_name = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Imported Note");
+
+    let file = std::fs::File::open(src_path).map_err(|e| e.to_string())?;
+    let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
+
+    let module_json_str: Option<String> = match archive.by_name("module.json") {
+        Ok(mut entry) => {
+            let mut s = String::new();
+            entry.read_to_string(&mut s).map_err(|e| e.to_string())?;
+            Some(s)
+        }
+        Err(_) => None,
+    };
+
+    if let Some(raw_module_json) = module_json_str {
+        let bundle: ModuleBundleManifest = serde_json::from_str(&raw_module_json)
+            .map_err(|e| format!("Invalid module.json: {}", e))?;
+        if bundle.nodes.is_empty() {
+            return Err("Invalid module package: no nodes found".into());
+        }
+
+        let mut idx_to_new_id: HashMap<usize, i64> = HashMap::new();
+        let mut uuid_remap: HashMap<String, i64> = HashMap::new();
+        let mut imported_module_ids: Vec<i64> = Vec::new();
+        let mut pending_refs: Vec<(i64, Option<i64>, Vec<VaultReference>)> = Vec::new();
+        let mut root_result: Option<(i64, String)> = None;
+
+        for node in &bundle.nodes {
+            let prefix = format!("nodes/{}/", node.index);
+            let (manifest, content) = read_folium_archive_prefixed(&mut archive, &prefix, None)?;
+            let target_parent = match node.parent_index {
+                Some(p_idx) => idx_to_new_id.get(&p_idx).copied(),
+                None => parent_id,
+            };
+
+            let (new_id, final_name, notes_note_id) = insert_imported_topic(
+                conn,
+                vault_dir,
+                uploads_dir,
+                &mut archive,
+                &prefix,
+                fallback_name,
+                &manifest,
+                &content,
+                target_parent,
+                node.is_module,
+            )?;
+
+            idx_to_new_id.insert(node.index, new_id);
+            if !manifest.uuid.trim().is_empty() {
+                uuid_remap.insert(manifest.uuid.clone(), new_id);
+            }
+            if node.is_module {
+                imported_module_ids.push(new_id);
+            }
+            if !manifest.references.is_empty() {
+                pending_refs.push((new_id, notes_note_id, manifest.references));
+            }
+            if root_result.is_none() {
+                root_result = Some((new_id, final_name));
+            }
+        }
+
+        for (tid, note_id, refs) in pending_refs {
+            relink_imported_references(conn, tid, note_id, &refs, &uuid_remap)?;
+        }
+
+        let (root_id, root_name) = root_result.ok_or("Empty module package")?;
+        return Ok((root_id, root_name, imported_module_ids));
+    }
+
+    let (manifest, content) = read_folium_archive_prefixed(&mut archive, "", None)?;
+    let (new_topic_id, final_name, notes_note_id) = insert_imported_topic(
+        conn,
+        vault_dir,
+        uploads_dir,
+        &mut archive,
+        "",
+        fallback_name,
+        &manifest,
+        &content,
+        parent_id,
+        manifest.is_module,
+    )?;
+    let empty_map = HashMap::new();
+    relink_imported_references(
+        conn,
+        new_topic_id,
+        notes_note_id,
+        &manifest.references,
+        &empty_map,
+    )?;
+
+    let imported_mods = if manifest.is_module {
+        vec![new_topic_id]
+    } else {
+        vec![]
+    };
+    Ok((new_topic_id, final_name, imported_mods))
 }
 
 pub fn migrate_legacy_and_recover_vaults(

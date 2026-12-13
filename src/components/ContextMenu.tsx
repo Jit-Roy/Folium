@@ -45,7 +45,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }
   }, [onClose]);
 
   const estimatedW = 220;
-  const estimatedH = Math.min(420, items.length * 30 + 16);
+  const estimatedH = Math.min(480, items.length * 30 + 16);
   const clampedX = Math.max(8, Math.min(x, window.innerWidth - estimatedW - 8));
   const clampedY = Math.max(8, Math.min(y, window.innerHeight - estimatedH - 8));
 

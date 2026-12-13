@@ -15,6 +15,7 @@ pub struct TopicNodeDto {
     pub order_index: i64,
     pub parent_id: Option<i64>,
     pub tag_ids: Vec<i64>,
+    pub is_module: bool,
 }
 
 #[derive(Serialize)]
@@ -82,6 +83,7 @@ pub struct CopyAssetPair {
 pub struct ImportedTopicDto {
     pub id: i64,
     pub name: String,
+    pub imported_module_ids: Vec<i64>,
 }
 
 pub fn flush_dirty_vault_state(state: &DbState) {
@@ -145,10 +147,15 @@ pub async fn list_topics_tree(state: State<'_, DbState>) -> Result<TopicsTreeRes
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
 
     let mut topic_stmt = conn
-        .prepare("SELECT id, name, order_index FROM topics WHERE is_deleted = 0 ORDER BY order_index ASC, id ASC")
+        .prepare(
+            "SELECT id, name, order_index, COALESCE(is_module, 0)
+             FROM topics
+             WHERE is_deleted = 0
+             ORDER BY order_index ASC, id ASC",
+        )
         .map_err(|e| e.to_string())?;
-    let raw_topics: Vec<(i64, String, i64)> = topic_stmt
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+    let raw_topics: Vec<(i64, String, i64, i64)> = topic_stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
@@ -157,12 +164,14 @@ pub async fn list_topics_tree(state: State<'_, DbState>) -> Result<TopicsTreeRes
         .prepare("SELECT parent_id, child_id FROM topic_hierarchy")
         .map_err(|e| e.to_string())?;
     let mut parent_map: HashMap<i64, i64> = HashMap::new();
+    let mut parent_ids: HashSet<i64> = HashSet::new();
     let hier_rows = hier_stmt
         .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
         .map_err(|e| e.to_string())?;
     for r in hier_rows {
         let (p, c) = r.map_err(|e| e.to_string())?;
         parent_map.entry(c).or_insert(p);
+        parent_ids.insert(p);
     }
 
     let mut tt_stmt = conn
@@ -179,12 +188,13 @@ pub async fn list_topics_tree(state: State<'_, DbState>) -> Result<TopicsTreeRes
 
     let topics = raw_topics
         .into_iter()
-        .map(|(id, name, order_index)| TopicNodeDto {
+        .map(|(id, name, order_index, is_mod)| TopicNodeDto {
             id,
             name,
             order_index,
             parent_id: parent_map.get(&id).copied(),
             tag_ids: topic_tag_map.remove(&id).unwrap_or_default(),
+            is_module: is_mod != 0 || parent_ids.contains(&id),
         })
         .collect();
 
@@ -219,6 +229,7 @@ pub fn create_topic(
     state: State<'_, DbState>,
     name: String,
     parent_id: Option<i64>,
+    is_module: Option<bool>,
 ) -> Result<i64, String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -246,10 +257,24 @@ pub fn create_topic(
             .unwrap_or(0),
     };
 
+    if let Some(pid) = parent_id {
+        let parent_is_mod: i64 = conn
+            .query_row(
+                "SELECT COALESCE(is_module, 0) FROM topics WHERE id = ?1 AND is_deleted = 0",
+                [pid],
+                |r| r.get(0),
+            )
+            .map_err(|_| "Parent module not found".to_string())?;
+        if parent_is_mod == 0 {
+            return Err("Notes cannot contain sub-notes or sub-modules. Create inside a module instead.".into());
+        }
+    }
+
     let uuid = new_uuid();
+    let is_mod_flag: i64 = if is_module.unwrap_or(false) { 1 } else { 0 };
     conn.execute(
-        "INSERT INTO topics (name, uuid, is_deleted, order_index) VALUES (?1, ?2, 0, ?3)",
-        params![trimmed, uuid, order_index],
+        "INSERT INTO topics (name, uuid, is_deleted, order_index, is_module) VALUES (?1, ?2, 0, ?3, ?4)",
+        params![trimmed, uuid, order_index, is_mod_flag],
     )
     .map_err(|e| {
         if e.to_string().contains("UNIQUE") {
@@ -449,6 +474,19 @@ pub fn move_topic(
         }
     }
 
+    if let Some(pid) = new_parent_id {
+        let parent_is_mod: i64 = conn
+            .query_row(
+                "SELECT COALESCE(is_module, 0) FROM topics WHERE id = ?1 AND is_deleted = 0",
+                [pid],
+                |r| r.get(0),
+            )
+            .map_err(|_| "Target module not found".to_string())?;
+        if parent_is_mod == 0 {
+            return Err("Cannot move items into a note. Move into a module instead.".into());
+        }
+    }
+
     conn.execute("DELETE FROM topic_hierarchy WHERE child_id = ?1", [id])
         .map_err(|e| e.to_string())?;
     if let Some(pid) = new_parent_id {
@@ -633,20 +671,40 @@ pub async fn export_folium_package(
 }
 
 #[tauri::command]
+pub async fn export_folium_module(
+    state: State<'_, DbState>,
+    topic_id: i64,
+    dest_path: String,
+) -> Result<(), String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    vault::pack_module_to_path(
+        &conn,
+        &state.vault_dir,
+        &state.uploads_dir,
+        topic_id,
+        Path::new(&dest_path),
+    )
+}
+
+#[tauri::command]
 pub async fn import_folium_package(
     state: State<'_, DbState>,
     src_path: String,
     parent_id: Option<i64>,
 ) -> Result<ImportedTopicDto, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
-    let (id, name) = vault::import_folium_package_file(
+    let (id, name, imported_module_ids) = vault::import_folium_package_file(
         &conn,
         &state.vault_dir,
         &state.uploads_dir,
         Path::new(&src_path),
         parent_id,
     )?;
-    Ok(ImportedTopicDto { id, name })
+    Ok(ImportedTopicDto {
+        id,
+        name,
+        imported_module_ids,
+    })
 }
 
 #[tauri::command]

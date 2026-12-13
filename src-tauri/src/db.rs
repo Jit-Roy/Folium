@@ -248,5 +248,37 @@ pub fn init_connection(db_path: &PathBuf) -> rusqlite::Result<Connection> {
         )?;
     }
 
+    // Track explicit Module vs Note distinction on topics
+    let has_is_module: bool = conn
+        .prepare("PRAGMA table_info(topics)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .any(|col| col == "is_module");
+    if !has_is_module {
+        conn.execute(
+            "ALTER TABLE topics ADD COLUMN is_module BOOLEAN NOT NULL DEFAULT 0",
+            [],
+        )?;
+        let _ = conn.execute(
+            "UPDATE topics SET is_module = 1
+             WHERE id IN (SELECT DISTINCT parent_id FROM topic_hierarchy)",
+            [],
+        );
+        if let Ok(Some(raw_ids)) = conn
+            .query_row(
+                "SELECT value FROM app_state WHERE key = 'notes_module_ids'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+        {
+            if let Ok(ids) = serde_json::from_str::<Vec<i64>>(&raw_ids) {
+                for mid in ids {
+                    let _ = conn.execute("UPDATE topics SET is_module = 1 WHERE id = ?1", [mid]);
+                }
+            }
+        }
+    }
+
     Ok(conn)
 }

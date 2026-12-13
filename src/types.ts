@@ -1,8 +1,14 @@
 export type SectionType = "NOTES" | "QUESTIONS" | "RESOURCES" | "SUB TOPICS";
 
+export type ModuleSectionType = "OVERVIEW" | "SUBTOPICS";
+
 export type StudyCapableSection = "NOTES" | "QUESTIONS";
 
-export type StorageSectionType = SectionType | "NOTES_STUDY" | "QUESTIONS_STUDY";
+export type StorageSectionType =
+  | SectionType
+  | "OVERVIEW"
+  | "NOTES_STUDY"
+  | "QUESTIONS_STUDY";
 
 export type CopyMode = "master" | "study";
 
@@ -14,6 +20,7 @@ export interface TopicNode {
   order_index: number;
   parent_id: number | null;
   tag_ids: number[];
+  is_module: boolean;
 }
 
 export interface TagItem {
