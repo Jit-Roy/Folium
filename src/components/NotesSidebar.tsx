@@ -78,6 +78,8 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
   const [renameText, setRenameText] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [hoveredId, setHoveredId] = useState<number | null>(null);
+  const [scopedBarHovered, setScopedBarHovered] = useState(false);
+  const [activeAddMenuId, setActiveAddMenuId] = useState<number | null>(null);
   const [draggedId, setDraggedId] = useState<number | null>(null);
   const [cutTopicId, setCutTopicId] = useState<number | null>(null);
   const [treeFocus, setTreeFocus] = useState<{ kind: "node"; id: number } | { kind: "root" } | null>(
@@ -473,6 +475,99 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     }
   };
 
+  const openAddMenuForModule = (moduleId: number, buttonEl: HTMLElement) => {
+    if (activeAddMenuId === moduleId && ctxMenu) {
+      setCtxMenu(null);
+      setActiveAddMenuId(null);
+      return;
+    }
+    const rect = buttonEl.getBoundingClientRect();
+    setActiveAddMenuId(moduleId);
+    setCtxMenu({
+      x: rect.left,
+      y: rect.bottom + 4,
+      items: [
+        {
+          key: "add-note",
+          label: "New Note",
+          icon: <FilePlus size={13} />,
+          onClick: () => startCreate(moduleId, false),
+        },
+        {
+          key: "add-submodule",
+          label: "New Sub-Module",
+          icon: <FolderPlus size={13} />,
+          onClick: () => startCreate(moduleId, true),
+        },
+      ],
+    });
+  };
+
+  const renderNodeActionButtons = (
+    node: TopicNode,
+    isMod: boolean,
+    confirming: boolean,
+  ) => (
+    <div
+      style={{ display: "flex", alignItems: "center", gap: 2, marginLeft: 4, flexShrink: 0 }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {confirming ? (
+        <>
+          <button
+            className="sidebar-action-btn"
+            title="Confirm Delete"
+            onClick={() => handleDelete(node.id)}
+            style={{ background: "#5a2a2a" }}
+          >
+            <Check size={14} color="#ff8080" />
+          </button>
+          <button
+            className="sidebar-action-btn"
+            title="Cancel"
+            onClick={() => setConfirmDeleteId(null)}
+          >
+            <X size={14} />
+          </button>
+        </>
+      ) : (
+        <>
+          <button
+            className="sidebar-action-btn"
+            title="Rename"
+            onClick={() => {
+              setRenamingId(node.id);
+              setRenameText(node.name);
+            }}
+          >
+            <Edit3 size={14} />
+          </button>
+          {isMod && (
+            <button
+              className="sidebar-action-btn"
+              title="Add Note or Sub-Module"
+              style={
+                activeAddMenuId === node.id
+                  ? { backgroundColor: "#2d2036", color: "#e2bfff" }
+                  : undefined
+              }
+              onClick={(e) => openAddMenuForModule(node.id, e.currentTarget)}
+            >
+              <Plus size={15} />
+            </button>
+          )}
+          <button
+            className="sidebar-action-btn sidebar-action-btn--danger"
+            title="Delete"
+            onClick={() => setConfirmDeleteId(node.id)}
+          >
+            <Trash2 size={14} />
+          </button>
+        </>
+      )}
+    </div>
+  );
+
   const renderNodes = (parentId: number | null, depth: number): React.ReactNode => {
     const list = (childrenMap.get(parentId) ?? []).filter((t) => visibleIds.has(t.id));
     return (
@@ -526,7 +621,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                 onClick={() => {
                   setTreeFocus({ kind: "node", id: node.id });
                   treeContainerRef.current?.focus({ preventScroll: true });
-                  if (nodeIsModule) {
+                  if (nodeIsModule && selectedTopicId === node.id) {
                     toggleExpand(node.id);
                   }
                   onSelectTopic(node.id);
@@ -534,6 +629,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
+                  setActiveAddMenuId(null);
                   const items: ContextMenuEntry[] = [
                     {
                       key: "open",
@@ -629,7 +725,11 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                   margin: "1px 8px",
                   borderRadius: 6,
                   cursor: "pointer",
-                  backgroundColor: selected ? "#2D2036" : hovered ? "#212121" : "transparent",
+                  backgroundColor: selected
+                    ? "#2D2036"
+                    : hovered || activeAddMenuId === node.id
+                      ? "#212121"
+                      : "transparent",
                   border: isCut
                     ? "1px dashed #7D5B8C"
                     : selected
@@ -709,81 +809,9 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                   </span>
                 )}
 
-                {(hovered || confirming) && renamingId !== node.id && (
-                  <div
-                    style={{ display: "flex", alignItems: "center", gap: 2, marginLeft: 4 }}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {confirming ? (
-                      <>
-                        <button
-                          className="sidebar-action-btn"
-                          title="Confirm Delete"
-                          onClick={() => handleDelete(node.id)}
-                          style={{ background: "#5a2a2a" }}
-                        >
-                          <Check size={14} color="#ff8080" />
-                        </button>
-                        <button
-                          className="sidebar-action-btn"
-                          title="Cancel"
-                          onClick={() => setConfirmDeleteId(null)}
-                        >
-                          <X size={14} />
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          className="sidebar-action-btn"
-                          title="Rename"
-                          onClick={() => {
-                            setRenamingId(node.id);
-                            setRenameText(node.name);
-                          }}
-                        >
-                          <Edit3 size={14} />
-                        </button>
-                        {nodeIsModule && (
-                          <button
-                            className="sidebar-action-btn"
-                            title="Add Note or Sub-Module"
-                            onClick={(e) => {
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              setCtxMenu({
-                                x: rect.left,
-                                y: rect.bottom + 4,
-                                items: [
-                                  {
-                                    key: "add-note",
-                                    label: "New Note",
-                                    icon: <FilePlus size={13} />,
-                                    onClick: () => startCreate(node.id, false),
-                                  },
-                                  {
-                                    key: "add-submodule",
-                                    label: "New Sub-Module",
-                                    icon: <FolderPlus size={13} />,
-                                    onClick: () => startCreate(node.id, true),
-                                  },
-                                ],
-                              });
-                            }}
-                          >
-                            <Plus size={15} />
-                          </button>
-                        )}
-                        <button
-                          className="sidebar-action-btn sidebar-action-btn--danger"
-                          title="Delete"
-                          onClick={() => setConfirmDeleteId(node.id)}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
+                {(hovered || confirming || activeAddMenuId === node.id) &&
+                  renamingId !== node.id &&
+                  renderNodeActionButtons(node, nodeIsModule, confirming)}
               </div>
 
               {open && (
@@ -1141,18 +1169,121 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
 
       {/* VS Code-Style Collapsible Section Bar for File / Module Architecture */}
       <div
-        onClick={() => setFilesSectionCollapsed((v) => !v)}
+        onMouseEnter={() => setScopedBarHovered(true)}
+        onMouseLeave={() => setScopedBarHovered(false)}
+        onClick={() => {
+          if (scopedRootTopic) {
+            setTreeFocus({ kind: "node", id: scopedRootTopic.id });
+            treeContainerRef.current?.focus({ preventScroll: true });
+            if (selectedTopicId === scopedRootTopic.id) {
+              setFilesSectionCollapsed((v) => !v);
+            } else {
+              onSelectTopic(scopedRootTopic.id);
+            }
+          } else {
+            setFilesSectionCollapsed((v) => !v);
+          }
+        }}
+        onContextMenu={(e) => {
+          if (!scopedRootTopic) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setActiveAddMenuId(null);
+          const pasteTarget = scopedRootTopic.id;
+          const canPasteHere =
+            cutTopicId !== null && !isInvalidMoveTarget(cutTopicId, pasteTarget);
+          setCtxMenu({
+            x: e.clientX,
+            y: e.clientY,
+            items: [
+              {
+                key: "open",
+                label: "Open Module",
+                icon: <FolderOpen size={13} />,
+                onClick: () => onSelectTopic(scopedRootTopic.id),
+              },
+              {
+                key: "new-subnote",
+                label: "New Note Inside",
+                icon: <FilePlus size={13} />,
+                onClick: () => startCreate(scopedRootTopic.id, false),
+              },
+              {
+                key: "new-submodule",
+                label: "New Sub-Module",
+                icon: <FolderPlus size={13} />,
+                onClick: () => startCreate(scopedRootTopic.id, true),
+              },
+              {
+                key: "import-folium-in",
+                label: "Import .folium Here...",
+                icon: <FileInput size={13} />,
+                onClick: () => handleImportFolium(scopedRootTopic.id),
+              },
+              {
+                key: "export-folium",
+                label: "Export Module (.folium)...",
+                icon: <Package size={13} />,
+                onClick: () => handleExportFolium(scopedRootTopic, true),
+              },
+              {
+                key: "zoom-out",
+                label: "Show All Notes",
+                icon: <FolderOpen size={13} />,
+                onClick: () => setScopedRootId(null),
+              },
+              {
+                key: "rename",
+                label: "Rename",
+                icon: <Edit3 size={13} />,
+                onClick: () => {
+                  setRenamingId(scopedRootTopic.id);
+                  setRenameText(scopedRootTopic.name);
+                },
+              },
+              { type: "divider", key: "d-clip" },
+              {
+                key: "paste",
+                label: "Paste",
+                icon: <ClipboardPaste size={13} />,
+                shortcut: "Ctrl+V",
+                disabled: !canPasteHere,
+                onClick: () => {
+                  void handlePasteInto(pasteTarget);
+                  focusTree();
+                },
+              },
+              { type: "divider", key: "d2" },
+              {
+                key: "delete",
+                label: "Delete",
+                icon: <Trash2 size={13} />,
+                danger: true,
+                onClick: () => setConfirmDeleteId(scopedRootTopic.id),
+              },
+            ],
+          });
+        }}
         style={{
-          height: 26,
-          minHeight: 26,
+          height: 28,
+          minHeight: 28,
           padding: "0 10px 0 12px",
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
           cursor: "pointer",
-          backgroundColor: "#151515",
+          backgroundColor:
+            scopedRootTopic && selectedTopicId === scopedRootTopic.id
+              ? "#2D2036"
+              : scopedBarHovered ||
+                  (scopedRootTopic && activeAddMenuId === scopedRootTopic.id)
+                ? "#1E1E1E"
+                : "#151515",
           borderTop: "1px solid #242424",
-          borderBottom: "1px solid #242424",
+          borderBottom:
+            scopedRootTopic && selectedTopicId === scopedRootTopic.id
+              ? "1px solid #4A315A"
+              : "1px solid #242424",
           userSelect: "none",
           flexShrink: 0,
         }}
@@ -1163,40 +1294,85 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
             alignItems: "center",
             gap: 5,
             minWidth: 0,
-            color: "#A0A0A0",
+            flex: 1,
+            color:
+              scopedRootTopic && selectedTopicId === scopedRootTopic.id
+                ? "#FFFFFF"
+                : "#A0A0A0",
             fontSize: 10.5,
             fontWeight: 700,
             letterSpacing: 0.8,
           }}
         >
-          {filesSectionCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {scopedRootTopic ? scopedRootTopic.name.toUpperCase() : "WORKSPACE"}
+          <span
+            onClick={(e) => {
+              e.stopPropagation();
+              setFilesSectionCollapsed((v) => !v);
+            }}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+            }}
+          >
+            {filesSectionCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
           </span>
+          {scopedRootTopic && renamingId === scopedRootTopic.id ? (
+            <input
+              autoFocus
+              value={renameText}
+              onChange={(e) => setRenameText(e.target.value)}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") submitRename(scopedRootTopic.id);
+                if (e.key === "Escape") setRenamingId(null);
+              }}
+              onBlur={() => submitRename(scopedRootTopic.id)}
+              style={{ ...inlineInputStyle, fontSize: 11.5, padding: "1px 5px" }}
+            />
+          ) : (
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {scopedRootTopic ? scopedRootTopic.name.toUpperCase() : "WORKSPACE"}
+            </span>
+          )}
         </div>
 
-        <button
-          className="icon-hover-btn"
-          type="button"
-          title="Collapse All Modules"
-          onClick={(e) => {
-            e.stopPropagation();
-            handleCollapseAll();
-          }}
-          style={{
-            width: 22,
-            height: 22,
-            border: "none",
-            background: "transparent",
-            color: "#8E8E93",
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            cursor: "pointer",
-          }}
-        >
-          <ChevronsDownUp size={13} />
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
+          {scopedRootTopic &&
+            renamingId !== scopedRootTopic.id &&
+            (scopedBarHovered ||
+              confirmDeleteId === scopedRootTopic.id ||
+              activeAddMenuId === scopedRootTopic.id) &&
+            renderNodeActionButtons(
+              scopedRootTopic,
+              true,
+              confirmDeleteId === scopedRootTopic.id,
+            )}
+
+          <button
+            className="icon-hover-btn"
+            type="button"
+            title="Collapse All Modules"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleCollapseAll();
+            }}
+            style={{
+              width: 22,
+              height: 22,
+              border: "none",
+              background: "transparent",
+              color: "#8E8E93",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              cursor: "pointer",
+            }}
+          >
+            <ChevronsDownUp size={13} />
+          </button>
+        </div>
       </div>
 
       {/* Topics / Modules Tree */}
@@ -1223,6 +1399,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
+          setActiveAddMenuId(null);
           const canPasteAtRoot =
             cutTopicId !== null && !isInvalidMoveTarget(cutTopicId, effectiveRootParentId);
           const items: ContextMenuEntry[] = [
@@ -1338,7 +1515,15 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
         </button>
       </div>
       {ctxMenu && (
-        <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />
+        <ContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          items={ctxMenu.items}
+          onClose={() => {
+            setCtxMenu(null);
+            setActiveAddMenuId(null);
+          }}
+        />
       )}
     </div>
   );

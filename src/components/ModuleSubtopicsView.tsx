@@ -171,7 +171,13 @@ export const ModuleSubtopicsView: React.FC<ModuleSubtopicsViewProps> = ({
             ))}
 
           <div
-            onClick={() => onSelectTopic(node.id)}
+            onClick={() => {
+              if (isMod) {
+                toggleCollapse(node.id);
+              } else {
+                onSelectTopic(node.id);
+              }
+            }}
             onMouseEnter={() => setHoveredId(node.id)}
             onMouseLeave={() => setHoveredId((prev) => (prev === node.id ? null : prev))}
             style={{
@@ -247,19 +253,56 @@ export const ModuleSubtopicsView: React.FC<ModuleSubtopicsViewProps> = ({
             </span>
 
             {isMod ? (
-              <span
-                style={{
-                  fontSize: 11,
-                  color: "#B48EAD",
-                  backgroundColor: "#251c2c",
-                  border: "1px solid #3a2946",
-                  borderRadius: 999,
-                  padding: "2px 8px",
-                  flexShrink: 0,
-                }}
-              >
-                {totalInside === 1 ? "1 item" : `${totalInside} items`}
-              </span>
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                <span
+                  style={{
+                    fontSize: 11,
+                    color: "#B48EAD",
+                    backgroundColor: "#251c2c",
+                    border: "1px solid #3a2946",
+                    borderRadius: 999,
+                    padding: "2px 8px",
+                    flexShrink: 0,
+                  }}
+                >
+                  {totalInside === 1 ? "1 item" : `${totalInside} items`}
+                </span>
+                <button
+                  type="button"
+                  title={`Open ${node.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectTopic(node.id);
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.backgroundColor = "#382546";
+                    e.currentTarget.style.borderColor = "#7d5596";
+                    e.currentTarget.style.color = "#ffffff";
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.backgroundColor = "#241b2b";
+                    e.currentTarget.style.borderColor = "#473156";
+                    e.currentTarget.style.color = "#e2c8e0";
+                  }}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    height: 22,
+                    padding: "0 9px",
+                    borderRadius: 999,
+                    border: "1px solid #473156",
+                    backgroundColor: "#241b2b",
+                    color: "#e2c8e0",
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    transition: "background-color 110ms ease, border-color 110ms ease, color 110ms ease",
+                  }}
+                >
+                  Open →
+                </button>
+              </div>
             ) : (
               <span
                 style={{

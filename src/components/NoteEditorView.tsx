@@ -403,6 +403,7 @@ export const NoteEditorView: React.FC<Props> = ({
     return Number.isFinite(saved) && saved >= 0.25 && saved <= 0.75 ? saved : 0.48;
   });
   const [rawMarkdown, setRawMarkdown] = useState("");
+  const [loadedKey, setLoadedKey] = useState<string>("");
   const [rawAreaWidth, setRawAreaWidth] = useState(480);
   const [saveStatus, setSaveStatus] = useState("Saved");
   const [wordCount, setWordCount] = useState(0);
@@ -452,6 +453,13 @@ export const NoteEditorView: React.FC<Props> = ({
       : section;
   const effectiveSectionRef = useRef<StorageSectionType>(effectiveSection);
   const isReadOnlyModuleSubtopicsRef = useRef<boolean>(isReadOnlyModuleSubtopics);
+  const noteCacheRef = useRef<Map<string, string>>(new Map());
+  const currentLoadKey =
+    activeTopicId !== null && !isReadOnlyModuleSubtopics
+      ? `${activeTopicId}:${effectiveSection}`
+      : "";
+  const isContentReady =
+    isReadOnlyModuleSubtopics || (currentLoadKey !== "" && loadedKey === currentLoadKey);
   const viewModeRef = useRef<"canvas" | "raw" | "split">(viewMode);
   const editorRef = useRef<Editor | null>(null);
   const blockLineRangesRef = useRef<BlockLineRange[]>([]);
@@ -579,6 +587,7 @@ export const NoteEditorView: React.FC<Props> = ({
   const persistEditor = useCallback(
     async (topicId: number, sec: StorageSectionType, html: string, packNow = false) => {
       pendingDirtyRef.current = null;
+      noteCacheRef.current.set(`${topicId}:${sec}`, html);
       try {
         await api.saveNote(topicId, sec, html, packNow);
         hasUnflushedVaultRef.current = !packNow;
@@ -625,6 +634,7 @@ export const NoteEditorView: React.FC<Props> = ({
       blockLineRangesRef.current = tiptapJsonToMarkdownWithLineMap(ed.getJSON()).blockLineRanges;
 
       const html = ed.getHTML();
+      noteCacheRef.current.set(`${topicId}:${sec}`, html);
       if (packNow) {
         return html;
       }
@@ -930,29 +940,42 @@ export const NoteEditorView: React.FC<Props> = ({
     };
   }, [editor, jumpToPosRef]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!editor || activeTopicId === null) {
       isNoteLoadedRef.current = false;
       lastOutlineSigRef.current = "";
       onOutlineChange([]);
+      setLoadedKey("");
       return;
     }
-    if (isReadOnlyModuleSubtopics) {
-      void flushPendingSave();
-      activeKeyRef.current = `${activeTopicId}:SUBTOPICS`;
-      isNoteLoadedRef.current = false;
-      lastOutlineSigRef.current = "";
-      onOutlineChange([]);
-      return;
-    }
-    // Snapshot unsaved editor HTML before updating activeKeyRef so rapid switching never drops edits
+
+    // Snapshot unsaved editor HTML or raw markdown before changing activeKeyRef
     if (
       pendingDirtyRef.current &&
       !pendingDirtyRef.current.html &&
       !editor.isDestroyed &&
       activeKeyRef.current === `${pendingDirtyRef.current.topicId}:${pendingDirtyRef.current.section}`
     ) {
-      pendingDirtyRef.current.html = editor.getHTML();
+      const snapHtml = editor.getHTML();
+      pendingDirtyRef.current.html = snapHtml;
+      noteCacheRef.current.set(activeKeyRef.current, snapHtml);
+    }
+    if (pendingRawRef.current) {
+      const r = pendingRawRef.current;
+      const isQ = r.section === "QUESTIONS" || r.section === "QUESTIONS_STUDY";
+      const snapHtml =
+        markdownAndLatexToHtml(r.md, resolvePasteImage, { parseQaCards: isQ }) || "<p></p>";
+      noteCacheRef.current.set(`${r.topicId}:${r.section}`, snapHtml);
+    }
+
+    if (isReadOnlyModuleSubtopics) {
+      void flushPendingSave();
+      activeKeyRef.current = `${activeTopicId}:SUBTOPICS`;
+      isNoteLoadedRef.current = false;
+      lastOutlineSigRef.current = "";
+      onOutlineChange([]);
+      setLoadedKey("");
+      return;
     }
 
     const targetTopicId = activeTopicId;
@@ -963,8 +986,56 @@ export const NoteEditorView: React.FC<Props> = ({
     ) as SectionType;
     const key = `${targetTopicId}:${targetStorageSection}`;
     activeKeyRef.current = key;
+
+    const cachedHtml = noteCacheRef.current.get(key);
+    if (cachedHtml !== undefined) {
+      suppressSaveRef.current = true;
+      suppressRawSyncRef.current = true;
+      try {
+        editor.commands.setContent(cachedHtml, false);
+      } finally {
+        suppressSaveRef.current = false;
+        suppressRawSyncRef.current = false;
+      }
+      isNoteLoadedRef.current = true;
+      if (viewModeRef.current === "canvas") {
+        markdownStaleRef.current = true;
+      } else {
+        syncMarkdownFromEditor(editor);
+      }
+      const plain = editor.getText();
+      const wc = plain.trim() ? plain.trim().split(/\s+/).length : 0;
+      setWordCount(wc);
+      extractOutline(editor.state.doc);
+      updateQaStats(editor.state.doc);
+      setSaveStatus(
+        pendingDirtyRef.current?.topicId === targetTopicId &&
+          pendingDirtyRef.current?.section === targetStorageSection
+          ? "Typing..."
+          : "Saved",
+      );
+      setLoadedKey(key);
+      void flushPendingSave();
+      return;
+    }
+
+    // Clear stale editor content immediately before async flush/fetch
     isNoteLoadedRef.current = false;
+    setLoadedKey("");
     setSaveStatus("Loading...");
+    setWordCount(0);
+    setQaCardCount(0);
+    lastOutlineSigRef.current = "";
+    onOutlineChange([]);
+    setRawMarkdown("");
+    suppressSaveRef.current = true;
+    suppressRawSyncRef.current = true;
+    try {
+      editor.commands.setContent("<p></p>", false);
+    } finally {
+      suppressSaveRef.current = false;
+      suppressRawSyncRef.current = false;
+    }
 
     flushPendingSave().then(async () => {
       try {
@@ -998,14 +1069,20 @@ export const NoteEditorView: React.FC<Props> = ({
 
         const isQuestionsSec = masterBaseSection === "QUESTIONS";
         suppressSaveRef.current = true;
+        suppressRawSyncRef.current = true;
         const contentToLoad =
           raw && !raw.trim().startsWith("<") && (looksLikeMarkdownOrMath(raw) || (isQuestionsSec && looksLikeQaPaste(raw)))
             ? markdownAndLatexToHtml(raw, resolvePasteImage, {
                 parseQaCards: isQuestionsSec,
               })
             : hydrateHtmlImages(raw) || "<p></p>";
-        editor.commands.setContent(contentToLoad, false);
-        suppressSaveRef.current = false;
+        try {
+          editor.commands.setContent(contentToLoad, false);
+        } finally {
+          suppressSaveRef.current = false;
+          suppressRawSyncRef.current = false;
+        }
+        noteCacheRef.current.set(key, contentToLoad);
         isNoteLoadedRef.current = true;
         if (viewModeRef.current === "canvas") {
           markdownStaleRef.current = true;
@@ -1019,6 +1096,7 @@ export const NoteEditorView: React.FC<Props> = ({
         extractOutline(editor.state.doc);
         updateQaStats(editor.state.doc);
         setSaveStatus("Saved");
+        setLoadedKey(key);
       } catch (err) {
         console.error("Failed to load note:", err);
         setSaveStatus("Error loading");
@@ -1054,6 +1132,7 @@ export const NoteEditorView: React.FC<Props> = ({
           : hydrateHtmlImages(raw) || "<p></p>";
 
       await api.saveNote(activeTopicId, studySec, masterHtml, true);
+      noteCacheRef.current.set(`${activeTopicId}:${studySec}`, masterHtml);
       hasUnflushedVaultRef.current = false;
 
       const ed = editorRef.current;
@@ -2150,8 +2229,8 @@ ${body}
     if (isReadOnlyModuleSubtopics && activeTopic) {
       return buildSubtopicsTreeMarkdown(activeTopic, topicsById);
     }
-    return rawMarkdown;
-  }, [isReadOnlyModuleSubtopics, activeTopic, topicsById, rawMarkdown]);
+    return isContentReady ? rawMarkdown : "";
+  }, [isReadOnlyModuleSubtopics, activeTopic, topicsById, isContentReady, rawMarkdown]);
   const rawLines = useMemo(() => displayedRawMarkdown.split("\n"), [displayedRawMarkdown]);
 
   useLayoutEffect(() => {
@@ -3410,6 +3489,7 @@ ${body}
                     <div
                       className={section === "QUESTIONS" ? "folium-questions-host" : undefined}
                       data-quiz-mode={section === "QUESTIONS" && quizMode ? "true" : "false"}
+                      style={{ display: isContentReady ? "block" : "none" }}
                     >
                       <EditorContent editor={editor} />
                     </div>
