@@ -654,7 +654,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                       },
                       {
                         key: "import-folium-in",
-                        label: "Import .folium Here...",
+                        label: "Import Note / Import Module",
                         icon: <FileInput size={13} />,
                         onClick: () => handleImportFolium(node.id),
                       },
@@ -662,7 +662,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                   }
                   items.push({
                     key: "export-folium",
-                    label: nodeIsModule ? "Export Module (.folium)..." : "Export Note (.folium)...",
+                    label: nodeIsModule ? "Export Module" : "Export Note",
                     icon: <Package size={13} />,
                     onClick: () => handleExportFolium(node, nodeIsModule),
                   });
@@ -1216,13 +1216,13 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
               },
               {
                 key: "import-folium-in",
-                label: "Import .folium Here...",
+                label: "Import Note / Import Module",
                 icon: <FileInput size={13} />,
                 onClick: () => handleImportFolium(scopedRootTopic.id),
               },
               {
                 key: "export-folium",
-                label: "Export Module (.folium)...",
+                label: "Export Module",
                 icon: <Package size={13} />,
                 onClick: () => handleExportFolium(scopedRootTopic, true),
               },
@@ -1417,7 +1417,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
             },
             {
               key: "import-folium",
-              label: "Import .folium Note / Module...",
+              label: "Import Note / Import Module",
               icon: <FileInput size={13} />,
               onClick: () => handleImportFolium(effectiveRootParentId),
             },

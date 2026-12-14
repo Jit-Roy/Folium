@@ -160,7 +160,7 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
 
             <div ref={exportRef} style={{ position: "relative" }}>
               <TitleActionButton
-                title={canExport ? "Export Note (.md / .folium)" : "Open a note to export"}
+                title={canExport ? "Export" : "Open a note to export"}
                 active={exportMenuOpen}
                 disabled={!canExport}
                 onClick={() => {
@@ -231,7 +231,7 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
                     <Package size={14} color="#b48ead" style={{ flexShrink: 0 }} />
                     <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
                       <span style={{ fontSize: 12.5, fontWeight: 600, color: "#ffffff" }}>
-                        Folium Package (.folium)
+                        Folium Package
                       </span>
                       <span style={{ fontSize: 10.5, color: "#888888" }}>
                         Self-contained note + images

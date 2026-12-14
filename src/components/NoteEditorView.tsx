@@ -1470,7 +1470,7 @@ export const NoteEditorView: React.FC<Props> = ({
     } else {
       await api.exportFoliumPackage(targetTopicId, dest);
     }
-    setSaveStatus("Exported .folium");
+    setSaveStatus("Exported");
   };
 
   if (exportActionsRef) {
@@ -1773,7 +1773,7 @@ ${body}
       },
       {
         key: "export-folium",
-        label: "Export Folium Package (.folium)",
+        label: topicsById.get(id)?.is_module ? "Export Module" : "Export Note",
         icon: <Package size={13} />,
         onClick: () => handleExportFolium(id),
       },
