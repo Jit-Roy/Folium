@@ -2,7 +2,117 @@ import { marked } from "marked";
 import type { JSONContent } from "@tiptap/react";
 
 const MD_DETECT_RE =
-  /(\\\[[\s\S]+?\\\]|\\\([\s\S]*?\\\)|\$\$[\s\S]+?\$\$|(?<!\d)\$(?!\s)[^$\n]+?(?<!\s)\$|^\s{0,3}#{1,6}\s+\S|```|^\s*[-*+]\s+\S|^\s*\d+\.\s+\S|^\s*>\s+\S|^\s*[-*_]{3,}\s*$|\*\*[^*\n]+\*\*|^\|.+\|\s*$|!\[[^\]]*\]\([^)]+\)|<img\b[^>]*\bsrc=)/m;
+  /(\\\[[\s\S]+?\\\]|\\\([\s\S]*?\\\)|\$\$[\s\S]+?\$\$|(?<!\d)\$(?!\s)[^$\n]+?(?<!\s)\$|^\s{0,3}#{1,6}\s+\S|```|^\s*[-*+]\s+\S|^\s*\d+\.\s+\S|^\s*>\s+\S|^\s*[-*_]{3,}\s*$|\*\*[^*\n]+\*\*|^\|.+\|\s*$|!?\[[^\]]*\]\(https?:\/\/[^\s)]+\)|!\[[^\]]*\]\([^)]+\)|<img\b[^>]*\bsrc=)/m;
+
+const IMAGE_EXT_PATH_RE = /\.(?:png|jpe?g|webp|gif|bmp|svg|avif|ico)(?:$|[?#])/i;
+const IMAGE_CDN_HINT_RE =
+  /^https?:\/\/(?:images\.openai\.com\/|[^/]*oaiusercontent\.com\/.*(?:[?&](?:purpose=inline|rs=)|\.(?:png|jpe?g|webp|gif|avif))|i\.imgur\.com\/|i\.redd\.it\/|pbs\.twimg\.com\/media\/|images\.unsplash\.com\/photo-|upload\.wikimedia\.org\/.*\.(?:png|jpe?g|webp|gif|svg))/i;
+const IMAGE_QUERY_HINT_RE =
+  /[?&](?:purpose=inline|format=(?:png|jpe?g|webp|gif|avif)|fm=(?:png|jpe?g|webp|gif|avif))(?:&|#|$)/i;
+const STANDALONE_IMG_LINK_LINE_RE = /^\s*(?:\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)\s*)+$/;
+const LINK_TOKEN_RE = /\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g;
+
+export function isLikelyRemoteImageUrl(rawUrl: string): boolean {
+  const url = rawUrl.trim();
+  if (!/^https?:\/\//i.test(url)) return false;
+  if (IMAGE_EXT_PATH_RE.test(url)) return true;
+  if (IMAGE_CDN_HINT_RE.test(url)) return true;
+  if (IMAGE_QUERY_HINT_RE.test(url)) return true;
+  return false;
+}
+
+export function plainContainsImageRef(raw: string): boolean {
+  if (!raw) return false;
+  if (/!\[[^\]]*\]\([^)]+\)|<img\b[^>]*\bsrc=/i.test(raw)) return true;
+  for (const line of raw.split(/\r?\n/)) {
+    if (!STANDALONE_IMG_LINK_LINE_RE.test(line)) continue;
+    const links = Array.from(line.matchAll(LINK_TOKEN_RE));
+    if (links.length > 0 && links.every((m) => isLikelyRemoteImageUrl(m[2]))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeRemoteImageLinkLines(text: string): string {
+  const rawLines = text.split("\n");
+  interface TaggedLine {
+    text: string;
+    convertedImage: boolean;
+    openAiStyle: boolean;
+  }
+
+  const tagged: TaggedLine[] = rawLines.map((line) => {
+    if (STANDALONE_IMG_LINK_LINE_RE.test(line)) {
+      const links = Array.from(line.matchAll(LINK_TOKEN_RE));
+      if (links.length > 0 && links.every((m) => isLikelyRemoteImageUrl(m[2]))) {
+        const mdImages = links
+          .map((m) => `![${m[1] || "image"}](${m[2]})`)
+          .join(" ");
+        const openAiStyle = links.some((m) =>
+          /^https?:\/\/images\.openai\.com\/|[?&]purpose=inline/i.test(m[2]),
+        );
+        return { text: mdImages, convertedImage: true, openAiStyle };
+      }
+    }
+    return { text: line, convertedImage: false, openAiStyle: false };
+  });
+
+  const result: string[] = [];
+  let inConvertedGroup = false;
+  let lastGroupOpenAi = false;
+
+  for (let i = 0; i < tagged.length; i++) {
+    const cur = tagged[i];
+    const trimmed = cur.text.trim();
+
+    if (cur.convertedImage) {
+      if (!inConvertedGroup) {
+        if (result.length > 0 && result[result.length - 1].trim() !== "") {
+          result.push("");
+        }
+        inConvertedGroup = true;
+        lastGroupOpenAi = cur.openAiStyle;
+      } else {
+        lastGroupOpenAi = lastGroupOpenAi || cur.openAiStyle;
+      }
+      result.push(cur.text);
+      continue;
+    }
+
+    if (inConvertedGroup) {
+      // Collapse blank lines strictly between consecutive converted image links or before a stray OpenAI count badge
+      if (trimmed === "") {
+        let nextIdx = i + 1;
+        while (nextIdx < tagged.length && tagged[nextIdx].text.trim() === "") {
+          nextIdx += 1;
+        }
+        if (
+          nextIdx < tagged.length &&
+          (tagged[nextIdx].convertedImage ||
+            (lastGroupOpenAi && /^[+@]?\d{1,2}$/.test(tagged[nextIdx].text.trim())))
+        ) {
+          continue;
+        }
+      }
+
+      // Drop stray ChatGPT collage counter badge (e.g. "4" or "+4") directly after OpenAI image links
+      if (lastGroupOpenAi && /^[+@]?\d{1,2}$/.test(trimmed)) {
+        continue;
+      }
+
+      if (trimmed !== "" && result.length > 0 && result[result.length - 1].trim() !== "") {
+        result.push("");
+      }
+      inConvertedGroup = false;
+      lastGroupOpenAi = false;
+    }
+
+    result.push(cur.text);
+  }
+
+  return result.join("\n");
+}
 
 export function looksLikeMarkdownOrMath(text: string): boolean {
   if (!text || text.trim().length < 2) return false;
@@ -206,6 +316,9 @@ function isSimpleMarkdownBody(
       return token;
     },
   );
+
+  // Convert standalone remote image links (e.g. ChatGPT [alt](https://images.openai.com/...)) into image syntax
+  text = normalizeRemoteImageLinkLines(text);
 
   // Ensure blank line before list items if ChatGPT omitted one (e.g. after "Where:")
   text = text.replace(/([^\n])\n(\s*(?:[-*+]|\d+\.)\s+)/g, "$1\n\n$2");

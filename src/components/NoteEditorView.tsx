@@ -74,6 +74,7 @@ import {
   looksLikeMarkdownOrMath,
   looksLikeQaPaste,
   markdownAndLatexToHtml,
+  plainContainsImageRef,
   sliceToMarkdown,
   tiptapJsonToMarkdown,
   tiptapJsonToMarkdownWithLineMap,
@@ -215,6 +216,143 @@ function parseLocalPathFromImgSrc(src: string): string | null {
   return null;
 }
 
+function shouldPreferHtmlImages(plainClip: string, htmlClip: string): boolean {
+  if (!htmlClip || !/<img\b/i.test(htmlClip)) return false;
+  if (/data-pm-slice=/i.test(htmlClip)) return false;
+  if (plainContainsImageRef(plainClip)) return false;
+  if (looksLikeQaPaste(plainClip)) return false;
+  if (/\\\[[\s\S]+?\\\]|\\\([\s\S]*?\\\)|\$\$[\s\S]+?\$\$/.test(plainClip)) return false;
+  return true;
+}
+
+function normalizeClipboardHtmlGalleries(doc: Document) {
+  const isImageOnlyText = (el: Element): boolean => {
+    const t = (el.textContent ?? "").trim();
+    if (!t) return true;
+    const hasOpenAi = Array.from(el.querySelectorAll("img")).some((img) =>
+      /images\.openai\.com|[?&]purpose=inline/i.test(img.getAttribute("src") ?? ""),
+    );
+    return hasOpenAi && /^\d{1,2}$/.test(t);
+  };
+
+  // Find innermost multi-image containers (e.g. ChatGPT collage wrapper divs or <p><img><img></p>)
+  // that contain 2+ images and no real prose text, and normalize into ImageRow.
+  const candidates = Array.from(doc.body.querySelectorAll("div, section, figure, p, span"));
+  for (const el of candidates) {
+    if (!el.isConnected || el.closest('[data-folium-image-row="true"]')) continue;
+    const imgs = Array.from(el.querySelectorAll("img"));
+    if (imgs.length < 2) continue;
+    if (el.querySelector("h1, h2, h3, h4, h5, h6, ul, ol, table, blockquote, pre")) continue;
+    if (!isImageOnlyText(el)) continue;
+
+    // Skip outer page wrapper if a smaller direct child container holds the exact same images
+    const hasTighterChild = Array.from(el.children).some(
+      (child) => child.querySelectorAll("img").length === imgs.length,
+    );
+    if (hasTighterChild) continue;
+
+    const row = doc.createElement("div");
+    row.setAttribute("data-folium-image-row", "true");
+    imgs.forEach((img) => {
+      img.removeAttribute("width");
+      img.removeAttribute("height");
+      img.removeAttribute("style");
+      row.appendChild(img);
+    });
+    el.replaceWith(row);
+  }
+
+  // Also group consecutive top-level single-image blocks with no intervening text
+  const children = Array.from(doc.body.children);
+  let run: { nodes: Element[]; imgs: Element[] } | null = null;
+  const flushRun = () => {
+    if (!run) return;
+    if (run.imgs.length >= 2) {
+      const row = doc.createElement("div");
+      row.setAttribute("data-folium-image-row", "true");
+      run.imgs.forEach((img) => {
+        img.removeAttribute("width");
+        img.removeAttribute("height");
+        img.removeAttribute("style");
+        row.appendChild(img);
+      });
+      run.nodes[0].before(row);
+      run.nodes.forEach((n) => n.remove());
+    }
+    run = null;
+  };
+
+  for (const child of children) {
+    if (child.getAttribute("data-folium-image-row") === "true") {
+      flushRun();
+      continue;
+    }
+    const imgs = child.tagName === "IMG" ? [child] : Array.from(child.querySelectorAll("img"));
+    if (imgs.length === 1 && isImageOnlyText(child)) {
+      if (!run) run = { nodes: [], imgs: [] };
+      run.nodes.push(child);
+      run.imgs.push(imgs[0]);
+    } else {
+      flushRun();
+    }
+  }
+  flushRun();
+
+  // Remove stray ChatGPT gallery counter badges (e.g. "4" or "+4") sitting right after an OpenAI imageRow
+  const isBadgeText = (el: Element): boolean => {
+    if (el.querySelector("img, ul, ol, h1, h2, h3, h4, h5, h6, table, pre, blockquote")) return false;
+    const t = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+    return /^[+@]?\d{1,2}$/.test(t);
+  };
+
+  for (const row of Array.from(doc.body.querySelectorAll('[data-folium-image-row="true"]'))) {
+    const hasOpenAi = Array.from(row.querySelectorAll("img")).some((img) =>
+      /images\.openai\.com|[?&]purpose=inline/i.test(img.getAttribute("src") ?? ""),
+    );
+    if (!hasOpenAi) continue;
+
+    // 1. Check direct next siblings of the row (skipping empty spacers)
+    let cur: Element | null = row.nextElementSibling;
+    while (cur) {
+      const nextEl = cur.nextElementSibling;
+      const t = (cur.textContent ?? "").trim();
+      if (!t && !cur.querySelector("img")) {
+        cur = nextEl;
+        continue;
+      }
+      if (isBadgeText(cur)) {
+        cur.remove();
+      }
+      break;
+    }
+
+    // 2. If row sits inside a wrapper container (like ChatGPT's outer gallery box), also check wrapper's siblings
+    let ancestor: HTMLElement | null = row.parentElement;
+    while (ancestor && ancestor !== doc.body) {
+      let sib: Element | null = ancestor.nextElementSibling;
+      while (sib) {
+        const nextSib = sib.nextElementSibling;
+        const t = (sib.textContent ?? "").trim();
+        if (!t && !sib.querySelector("img")) {
+          sib = nextSib;
+          continue;
+        }
+        if (isBadgeText(sib)) {
+          sib.remove();
+        }
+        break;
+      }
+      // Also clean any stray badge elements left inside the same wrapper after the row
+      for (const child of Array.from(ancestor.children)) {
+        if (child !== row && !child.contains(row) && isBadgeText(child)) {
+          child.remove();
+        }
+      }
+      ancestor = ancestor.parentElement;
+    }
+  }
+}
+
 async function hydrateClipboardHtmlImages(html: string, topicId: number | null): Promise<string> {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const imgs = Array.from(doc.querySelectorAll("img"));
@@ -241,9 +379,11 @@ async function hydrateClipboardHtmlImages(html: string, topicId: number | null):
           img.setAttribute("src", api.toAssetUrl(fsPath));
           img.setAttribute("data-local-path", fsPath);
         }
+        // Remote http(s) URLs stay untouched as remote links
       }
     }),
   );
+  normalizeClipboardHtmlGalleries(doc);
   return doc.body.innerHTML;
 }
 
@@ -414,6 +554,7 @@ export const NoteEditorView: React.FC<Props> = ({
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: ContextMenuEntry[] } | null>(
     null,
   );
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
   const columnMenuRef = useRef<HTMLDivElement | null>(null);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const rawTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -843,13 +984,25 @@ export const NoteEditorView: React.FC<Props> = ({
           return true;
         }
 
-        // 2. Smart Markdown/LaTeX & Questions Q&A auto-split conversion
+        // 2. Rich HTML containing <img> tags when plain text doesn't carry image markdown or LaTeX
+        if (shouldPreferHtmlImages(plainClip, htmlClip)) {
+          event.preventDefault();
+          const tId = activeTopicIdRef.current;
+          hydrateClipboardHtmlImages(htmlClip, tId)
+            .then((processedHtml) => {
+              editor.chain().focus().insertContent(processedHtml).run();
+            })
+            .catch((err) => console.error("HTML image paste failed:", err));
+          return true;
+        }
+
+        // 3. Smart Markdown/LaTeX & Questions Q&A auto-split conversion
         if (plainClip && insertSmartPastedText(editor, plainClip)) {
           event.preventDefault();
           return true;
         }
 
-        // 3. Rich HTML containing embedded data:image/* or local file:/// images (supports multiple)
+        // 4. Rich HTML containing embedded data:image/* or local file:/// images (supports multiple)
         if (htmlClip && /<img\b/i.test(htmlClip)) {
           event.preventDefault();
           const tId = activeTopicIdRef.current;
@@ -1263,6 +1416,12 @@ export const NoteEditorView: React.FC<Props> = ({
           }
         }
 
+        if (shouldPreferHtmlImages(plainContent, htmlContent)) {
+          const processed = await hydrateClipboardHtmlImages(htmlContent, activeTopicIdRef.current);
+          editor.chain().focus().insertContent(processed).run();
+          return;
+        }
+
         if (plainContent && insertSmartPastedText(editor, plainContent)) {
           return;
         }
@@ -1418,6 +1577,26 @@ export const NoteEditorView: React.FC<Props> = ({
     window.addEventListener("folium:pick-column-image", onPickColImg);
     return () => window.removeEventListener("folium:pick-column-image", onPickColImg);
   }, [editor]);
+
+  useEffect(() => {
+    const onOpenLightbox = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ src?: string; alt?: string }>).detail;
+      if (detail?.src) {
+        setLightboxImage({ src: detail.src, alt: detail.alt || "image" });
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        setLightboxImage(null);
+      }
+    };
+    window.addEventListener("folium-open-image-lightbox", onOpenLightbox);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("folium-open-image-lightbox", onOpenLightbox);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
 
   const handleExportMarkdown = async (targetTopicId: number) => {
     await flushPendingSave();
@@ -2122,16 +2301,93 @@ ${body}
     );
 
     if (onImage) {
+      const imgSrc = String(imgAttrs?.src ?? "");
+      const imgAlt = String(imgAttrs?.alt ?? "image");
+      const { $from: imgFrom } = editor.state.selection;
+      let imageRowDepth = -1;
+      for (let d = imgFrom.depth; d > 0; d--) {
+        if (imgFrom.node(d).type.name === "imageRow") {
+          imageRowDepth = d;
+          break;
+        }
+      }
+      const imageRowNode = imageRowDepth >= 0 ? imgFrom.node(imageRowDepth) : null;
+      const inMultiImageRow = Boolean(imageRowNode && imageRowNode.childCount >= 2);
+
       items.push(
         { type: "divider", key: "d-img" },
+        {
+          key: "view-img-full",
+          label: "View Full Image",
+          icon: <Eye size={13} />,
+          onClick: () => {
+            if (imgSrc) setLightboxImage({ src: imgSrc, alt: imgAlt });
+          },
+        },
         {
           key: "copy-img",
           label: "Copy Image",
           icon: <Copy size={13} />,
-          onClick: () => copyImageToClipboard(String(imgAttrs?.src ?? ""), selText),
+          onClick: () => copyImageToClipboard(imgSrc, selText || imgSrc),
         },
       );
-      if (editable) {
+      if (/^https?:\/\//i.test(imgSrc)) {
+        items.push({
+          key: "copy-img-link",
+          label: "Copy Image Link",
+          icon: <LinkIcon size={13} />,
+          onClick: () => {
+            navigator.clipboard.writeText(imgSrc).catch(() => {});
+          },
+        });
+      }
+      if (editable && inMultiImageRow && imageRowDepth >= 0 && imageRowNode) {
+        const rowPos = imgFrom.before(imageRowDepth);
+        const curFit = imageRowNode.attrs.fit === "contain" ? "contain" : "cover";
+        items.push(
+          {
+            key: "toggle-gallery-fit",
+            label: curFit === "contain" ? "Gallery Fit: Crop (Fill Cards)" : "Gallery Fit: Full (Uncropped)",
+            icon: <LayoutDashboard size={13} />,
+            onClick: () => {
+              editor
+                .chain()
+                .focus()
+                .command(({ tr, state }) => {
+                  const row = state.doc.nodeAt(rowPos);
+                  if (!row || row.type.name !== "imageRow") return false;
+                  tr.setNodeMarkup(rowPos, undefined, {
+                    ...row.attrs,
+                    fit: curFit === "contain" ? "cover" : "contain",
+                  });
+                  return true;
+                })
+                .run();
+            },
+          },
+          {
+            key: "unstack-gallery",
+            label: "Unstack Gallery to Separate Images",
+            icon: <Rows size={13} />,
+            onClick: () => {
+              editor
+                .chain()
+                .focus()
+                .command(({ tr, state }) => {
+                  const row = state.doc.nodeAt(rowPos);
+                  if (!row || row.type.name !== "imageRow") return false;
+                  const children: any[] = [];
+                  row.forEach((child) => children.push(child));
+                  if (children.length === 0) return false;
+                  tr.replaceWith(rowPos, rowPos + row.nodeSize, children);
+                  return true;
+                })
+                .run();
+            },
+          },
+        );
+      }
+      if (editable && !inMultiImageRow) {
         items.push({
           key: "img-beside-text",
           label: "Split: Add Text Column Beside Image",
@@ -2168,7 +2424,7 @@ ${body}
           },
         });
       }
-      if (editable && (imgAttrs?.width || imgAttrs?.height)) {
+      if (editable && !inMultiImageRow && (imgAttrs?.width || imgAttrs?.height)) {
         items.push({
           key: "reset-img-size",
           label: "Reset Image Size",
@@ -3711,6 +3967,39 @@ ${body}
           items={ctxMenu.items}
           onClose={() => setCtxMenu(null)}
         />
+      )}
+
+      {lightboxImage && (
+        <div
+          className="folium-lightbox-backdrop"
+          onClick={() => setLightboxImage(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <button
+            type="button"
+            className="folium-lightbox-close"
+            title="Close (Esc)"
+            aria-label="Close full image preview"
+            onClick={(e) => {
+              e.stopPropagation();
+              setLightboxImage(null);
+            }}
+          >
+            <X size={16} />
+          </button>
+          <img
+            src={lightboxImage.src}
+            alt={lightboxImage.alt}
+            className="folium-lightbox-img"
+            onClick={(e) => e.stopPropagation()}
+          />
+          {lightboxImage.alt && lightboxImage.alt !== "image" && (
+            <div className="folium-lightbox-caption" onClick={(e) => e.stopPropagation()}>
+              {lightboxImage.alt}
+            </div>
+          )}
+        </div>
       )}
 
     </div>

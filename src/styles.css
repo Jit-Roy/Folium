@@ -497,16 +497,178 @@ body,
   margin-bottom: 0;
 }
 
-.folium-editor .folium-image-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 10px;
-  margin: 8px 0;
+.folium-editor .folium-image-row-wrap {
+  position: relative;
+  margin: 10px 0;
+  width: 100%;
+  max-width: 100%;
 }
 
-.folium-editor .folium-image-row .folium-img-wrap {
+.folium-editor .folium-image-row-wrap[data-count="1"] {
+  max-width: 100%;
+}
+
+.folium-editor .folium-image-row-toolbar {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 7px;
+  background-color: rgba(18, 15, 22, 0.88);
+  border: 1px solid rgba(180, 142, 173, 0.35);
+  backdrop-filter: blur(6px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.folium-editor .folium-image-row-wrap:hover .folium-image-row-toolbar,
+.folium-editor .folium-image-row-wrap:focus-within .folium-image-row-toolbar {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.folium-editor .folium-image-row-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #e4d8e8;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.folium-editor .folium-image-row-btn:hover {
+  background-color: #2d2036;
+  color: #ffffff;
+}
+
+.folium-editor .folium-image-row {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+}
+
+/* 1 image fallback: single block */
+.folium-editor .folium-image-row[data-count="1"] {
+  display: block;
+}
+
+/* 2 images: equal 2-column row across full canvas width */
+.folium-editor .folium-image-row[data-count="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: clamp(240px, 26vw, 310px);
+}
+
+/* 3 images: 1 + 2 Bento collage (1.4fr left spanning 2 rows, 2 stacked right) across full canvas width */
+.folium-editor .folium-image-row[data-count="3"] {
+  grid-template-columns: 1.4fr 1fr;
+  grid-template-rows: clamp(190px, 20vw, 240px) clamp(190px, 20vw, 240px);
+}
+
+.folium-editor .folium-image-row[data-count="3"] > .folium-img-wrap:first-child {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+}
+
+/* 4 images: balanced 2x2 grid across full canvas width */
+.folium-editor .folium-image-row[data-count="4"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: clamp(220px, 22vw, 280px);
+}
+
+/* 5+ images: compact 3-column wrapping gallery across full canvas width */
+.folium-editor .folium-image-row:not([data-count="1"]):not([data-count="2"]):not([data-count="3"]):not([data-count="4"]) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: clamp(180px, 18vw, 230px);
+}
+
+.folium-editor .folium-image-row:not([data-count="1"]) > .folium-img-wrap {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
   margin: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background-color: #161618;
+  border: 1px solid #2b2632;
+}
+
+.folium-editor .folium-image-row:not([data-count="1"]) > .folium-img-wrap > img {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover;
+  border-radius: 7px;
+  cursor: zoom-in;
+}
+
+.folium-editor .folium-image-row[data-fit="contain"]:not([data-count="1"]) > .folium-img-wrap > img {
+  object-fit: contain;
+}
+
+.folium-editor .folium-image-row:not([data-count="1"]) > .folium-img-wrap.ProseMirror-selectednode {
+  border-color: #b48ead;
+  box-shadow: 0 0 0 1px #b48ead;
+}
+
+.folium-editor .folium-image-row:not([data-count="1"]) > .folium-img-wrap.ProseMirror-selectednode > img {
+  outline: none;
+}
+
+.folium-editor .folium-image-row:not([data-count="1"]) .folium-img-resize-handle {
+  display: none;
+}
+
+.folium-editor .folium-img-wrap.is-broken > img {
+  display: none;
+}
+
+.folium-editor .folium-img-broken-badge {
+  width: 100%;
+  height: 100%;
+  min-width: 180px;
+  min-height: 88px;
+  padding: 12px 14px;
+  border-radius: 7px;
+  background-color: #18151d;
+  border: 1px dashed #3d2d4a;
+  color: #b6a8bc;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  text-align: center;
+  line-height: 1.35;
+}
+
+.folium-editor .folium-img-broken-text {
+  font-size: 12px;
+  font-weight: 500;
+  color: #dfd3e3;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.folium-editor .folium-img-broken-sub {
+  font-size: 11px;
+  color: #8c7b95;
 }
 
 .folium-editor img {
@@ -991,4 +1153,57 @@ body,
   .folium-qa-card[data-revealed="false"]:not([data-empty-answer="true"])
   .folium-qa-reveal-overlay {
   display: flex;
+}
+
+.folium-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background-color: rgba(10, 8, 13, 0.86);
+  backdrop-filter: blur(6px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  gap: 12px;
+}
+
+.folium-lightbox-img {
+  max-width: min(92vw, 1280px);
+  max-height: 82vh;
+  object-fit: contain;
+  border-radius: 10px;
+  border: 1px solid rgba(180, 142, 173, 0.35);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
+  background-color: #141217;
+}
+
+.folium-lightbox-caption {
+  font-size: 12.5px;
+  color: #d8c9dd;
+  max-width: 720px;
+  text-align: center;
+}
+
+.folium-lightbox-close {
+  position: fixed;
+  top: 18px;
+  right: 22px;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid #3c2c48;
+  background-color: #1c1722;
+  color: #e4d6ea;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.folium-lightbox-close:hover {
+  background-color: #2d2036;
+  border-color: #b48ead;
+  color: #ffffff;
 }

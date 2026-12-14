@@ -1,6 +1,6 @@
 import { Node as TiptapNode, mergeAttributes } from "@tiptap/core";
 import Image from "@tiptap/extension-image";
-import { NodeSelection } from "@tiptap/pm/state";
+import { NodeSelection, Plugin } from "@tiptap/pm/state";
 
 type ResizeMode = "right" | "bottom" | "corner";
 
@@ -24,18 +24,165 @@ export const ImageRow = TiptapNode.create({
   content: "image+",
   isolating: true,
 
+  addAttributes() {
+    return {
+      fit: {
+        default: "cover",
+        parseHTML: (el) => (el.getAttribute("data-fit") === "contain" ? "contain" : "cover"),
+        renderHTML: (attrs) => ({
+          "data-fit": attrs.fit === "contain" ? "contain" : "cover",
+        }),
+      },
+    };
+  },
+
   parseHTML() {
     return [{ tag: 'div[data-folium-image-row="true"]' }];
   },
 
-  renderHTML({ HTMLAttributes }) {
+  renderHTML({ HTMLAttributes, node }) {
     return [
       "div",
       mergeAttributes(HTMLAttributes, {
         "data-folium-image-row": "true",
+        "data-count": String(node.childCount),
+        "data-fit": node.attrs.fit === "contain" ? "contain" : "cover",
         class: "folium-image-row",
       }),
       0,
+    ];
+  },
+
+  addNodeView() {
+    return ({ node, editor, getPos }) => {
+      let currentNode = node;
+
+      const dom = document.createElement("div");
+      dom.className = "folium-image-row-wrap";
+
+      const toolbar = document.createElement("div");
+      toolbar.className = "folium-image-row-toolbar";
+      toolbar.contentEditable = "false";
+
+      const fitBtn = document.createElement("button");
+      fitBtn.type = "button";
+      fitBtn.className = "folium-image-row-btn";
+      fitBtn.title = "Switch between cropped collage and full uncropped fit";
+
+      const unstackBtn = document.createElement("button");
+      unstackBtn.type = "button";
+      unstackBtn.className = "folium-image-row-btn";
+      unstackBtn.title = "Split gallery into separate single images";
+      unstackBtn.textContent = "Unstack";
+
+      const stopMouse = (e: MouseEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      fitBtn.addEventListener("mousedown", stopMouse);
+      unstackBtn.addEventListener("mousedown", stopMouse);
+
+      fitBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!editor.isEditable || typeof getPos !== "function") return;
+        const pos = getPos();
+        if (typeof pos !== "number") return;
+        const nextFit = currentNode.attrs.fit === "contain" ? "cover" : "contain";
+        editor
+          .chain()
+          .focus()
+          .command(({ tr }) => {
+            tr.setNodeMarkup(pos, undefined, { ...currentNode.attrs, fit: nextFit });
+            return true;
+          })
+          .run();
+      });
+
+      unstackBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!editor.isEditable || typeof getPos !== "function") return;
+        const pos = getPos();
+        if (typeof pos !== "number") return;
+        editor
+          .chain()
+          .focus()
+          .command(({ tr, state }) => {
+            const rowNode = state.doc.nodeAt(pos);
+            if (!rowNode || rowNode.type.name !== "imageRow") return false;
+            const children: any[] = [];
+            rowNode.forEach((child) => children.push(child));
+            if (children.length === 0) return false;
+            tr.replaceWith(pos, pos + rowNode.nodeSize, children);
+            return true;
+          })
+          .run();
+      });
+
+      toolbar.appendChild(fitBtn);
+      toolbar.appendChild(unstackBtn);
+
+      const contentDOM = document.createElement("div");
+      contentDOM.className = "folium-image-row";
+      contentDOM.setAttribute("data-folium-image-row", "true");
+
+      const sync = (n: typeof node) => {
+        const count = String(n.childCount);
+        const fit = n.attrs.fit === "contain" ? "contain" : "cover";
+        dom.setAttribute("data-count", count);
+        dom.setAttribute("data-fit", fit);
+        contentDOM.setAttribute("data-count", count);
+        contentDOM.setAttribute("data-fit", fit);
+        fitBtn.textContent = fit === "contain" ? "Fit: Full" : "Fit: Crop";
+        toolbar.style.display = editor.isEditable && n.childCount >= 2 ? "" : "none";
+      };
+
+      sync(currentNode);
+      dom.appendChild(toolbar);
+      dom.appendChild(contentDOM);
+
+      return {
+        dom,
+        contentDOM,
+        update(updatedNode) {
+          if (updatedNode.type.name !== currentNode.type.name) return false;
+          currentNode = updatedNode;
+          sync(updatedNode);
+          return true;
+        },
+        stopEvent(event) {
+          const t = event.target as Node | null;
+          return Boolean(t && toolbar.contains(t));
+        },
+      };
+    };
+  },
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        appendTransaction(transactions, _oldState, newState) {
+          if (!transactions.some((tr) => tr.docChanged)) return null;
+          const singles: { from: number; to: number; child: any }[] = [];
+          newState.doc.descendants((node, pos) => {
+            if (node.type.name === "imageRow") {
+              if (node.childCount === 1 && node.firstChild) {
+                singles.push({ from: pos, to: pos + node.nodeSize, child: node.firstChild });
+              }
+              return false;
+            }
+            return true;
+          });
+          if (singles.length === 0) return null;
+          const tr = newState.tr;
+          for (let i = singles.length - 1; i >= 0; i--) {
+            const s = singles[i];
+            tr.replaceWith(s.from, s.to, s.child);
+          }
+          return tr;
+        },
+      }),
     ];
   },
 });
@@ -114,8 +261,38 @@ export const FoliumImage = Image.extend({
       const img = document.createElement("img");
       img.draggable = false;
 
+      const brokenFallback = document.createElement("div");
+      brokenFallback.className = "folium-img-broken-badge";
+      brokenFallback.style.display = "none";
+
+      const updateBrokenState = (broken: boolean) => {
+        dom.classList.toggle("is-broken", broken);
+        brokenFallback.style.display = broken ? "flex" : "none";
+        if (broken) {
+          const src = currentNode.attrs.src || "";
+          const alt = currentNode.attrs.alt || "Image unavailable";
+          brokenFallback.textContent = "";
+          const label = document.createElement("span");
+          label.className = "folium-img-broken-text";
+          label.textContent = alt;
+          brokenFallback.appendChild(label);
+          if (/^https?:\/\//i.test(src)) {
+            const hint = document.createElement("span");
+            hint.className = "folium-img-broken-sub";
+            hint.textContent = "Remote image failed to load";
+            brokenFallback.appendChild(hint);
+          }
+        }
+      };
+
+      img.addEventListener("load", () => updateBrokenState(false));
+      img.addEventListener("error", () => updateBrokenState(true));
+
       const syncAttrs = (n: typeof node) => {
-        if (n.attrs.src) img.setAttribute("src", n.attrs.src);
+        if (n.attrs.src && img.getAttribute("src") !== n.attrs.src) {
+          updateBrokenState(false);
+          img.setAttribute("src", n.attrs.src);
+        }
         img.setAttribute("alt", n.attrs.alt ?? "image");
         if (n.attrs.title) img.setAttribute("title", n.attrs.title);
         else img.removeAttribute("title");
@@ -140,6 +317,7 @@ export const FoliumImage = Image.extend({
 
       syncAttrs(currentNode);
       dom.appendChild(img);
+      dom.appendChild(brokenFallback);
 
       // Top-right close (X) button visible on hover or selection
       const closeBtn = document.createElement("button");
@@ -166,8 +344,31 @@ export const FoliumImage = Image.extend({
             .focus()
             .command(({ tr, state }) => {
               const $p = state.doc.resolve(pos);
-              if ($p.parent.type.name === "imageRow" && $p.parent.childCount <= 1) {
-                tr.delete($p.before(), $p.after());
+              if ($p.parent.type.name === "imageRow") {
+                if ($p.parent.childCount <= 1) {
+                  tr.delete($p.before(), $p.after());
+                } else if ($p.parent.childCount === 2) {
+                  const row = $p.parent;
+                  const rowFrom = $p.before();
+                  const rowTo = $p.after();
+                  let survivor: typeof currentNode | null = null;
+                  let offset = $p.start();
+                  for (let i = 0; i < row.childCount; i++) {
+                    const ch = row.child(i);
+                    if (offset !== pos) {
+                      survivor = ch;
+                      break;
+                    }
+                    offset += ch.nodeSize;
+                  }
+                  if (survivor) {
+                    tr.replaceWith(rowFrom, rowTo, survivor);
+                  } else {
+                    tr.delete(pos, pos + currentNode.nodeSize);
+                  }
+                } else {
+                  tr.delete(pos, pos + currentNode.nodeSize);
+                }
               } else if ($p.parent.type.name === "columnCell") {
                 const pType = state.schema.nodes.paragraph;
                 if (pType) {
@@ -315,6 +516,30 @@ export const FoliumImage = Image.extend({
             editor.view.focus();
           }
         }
+      });
+
+      dom.addEventListener("dblclick", (e) => {
+        const target = e.target as Node | null;
+        if (
+          target === closeBtn ||
+          (target && closeBtn.contains(target)) ||
+          target === rightHandle ||
+          target === bottomHandle ||
+          target === cornerHandle
+        ) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        dom.dispatchEvent(
+          new CustomEvent("folium-open-image-lightbox", {
+            bubbles: true,
+            detail: {
+              src: img.getAttribute("src") || currentNode.attrs.src || "",
+              alt: currentNode.attrs.alt || "image",
+            },
+          }),
+        );
       });
 
       dom.appendChild(closeBtn);
