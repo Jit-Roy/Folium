@@ -2,7 +2,7 @@ import { marked } from "marked";
 import type { JSONContent } from "@tiptap/react";
 
 const MD_DETECT_RE =
-  /(\\\[[\s\S]+?\\\]|\\\([\s\S]*?\\\)|\$\$[\s\S]+?\$\$|(?<!\d)\$(?!\s)[^$\n]+?(?<!\s)\$|^\s{0,3}#{1,6}\s+\S|```|^\s*[-*+]\s+\S|^\s*\d+\.\s+\S|^\s*>\s+\S|^\s*[-*_]{3,}\s*$|\*\*[^*\n]+\*\*|^\|.+\|\s*$|!?\[[^\]]*\]\(https?:\/\/[^\s)]+\)|!\[[^\]]*\]\([^)]+\)|<img\b[^>]*\bsrc=)/m;
+  /(\\\[[\s\S]+?\\\]|\\\([\s\S]*?\\\)|\$\$[\s\S]+?\$\$|(?<!\d)\$(?!\s)[^$\n]+?(?<!\s)\$|^\s{0,3}#{1,6}\s+\S|```|~~~|(?<!`)`[^`\n]+`(?!`)|^\s*[-*+]\s+\S|^\s*\d+\.\s+\S|^\s*>\s+\S|^\s*[-*_]{3,}\s*$|\*\*[^*\n]+\*\*|^\|.+\|\s*$|!?\[[^\]]*\]\(https?:\/\/[^\s)]+\)|!\[[^\]]*\]\([^)]+\)|<img\b[^>]*\bsrc=)/m;
 
 const IMAGE_EXT_PATH_RE = /\.(?:png|jpe?g|webp|gif|bmp|svg|avif|ico)(?:$|[?#])/i;
 const IMAGE_CDN_HINT_RE =
@@ -261,57 +261,215 @@ export function looksLikeQaPaste(raw: string): boolean {
   return false;
 }
 
+interface FencedToken {
+  token: string;
+  lang: string;
+  code: string;
+  raw: string;
+}
+
+interface InlineCodeToken {
+  token: string;
+  code: string;
+  raw: string;
+}
+
+function makeSafeTokenPrefix(text: string): string {
+  let prefix = "FLMTK";
+  let n = 0;
+  while (text.includes(prefix)) {
+    n += 1;
+    prefix = `FLMTK${n}X`;
+  }
+  return prefix;
+}
+
+function replaceTokenAll(input: string, token: string, replacement: string): string {
+  if (!input.includes(token)) return input;
+  return input.split(token).join(replacement);
+}
+
+function extractFencedCodeBlocks(
+  text: string,
+  prefix: string,
+): { text: string; tokens: FencedToken[] } {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  const tokens: FencedToken[] = [];
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const openMatch = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+    if (openMatch) {
+      const fenceSeq = openMatch[1];
+      const fenceChar = fenceSeq[0];
+      const fenceLen = fenceSeq.length;
+      const info = openMatch[2] ?? "";
+      // CommonMark: backtick fence info strings cannot contain backticks (prevents ```inline``` false fence)
+      if (fenceChar === "`" && info.includes("`")) {
+        out.push(line);
+        i += 1;
+        continue;
+      }
+
+      const lang = info.trim().split(/\s+/)[0] ?? "";
+      const codeLines: string[] = [];
+      let j = i + 1;
+      let closed = false;
+      while (j < lines.length) {
+        const cand = lines[j];
+        const closeMatch = cand.match(/^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/);
+        if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+          closed = true;
+          break;
+        }
+        codeLines.push(cand);
+        j += 1;
+      }
+
+      // If unclosed and only 1 line left or empty? Still treat as fenced block up to EOF so partial pastes stay safe
+      const rawBlock = lines.slice(i, closed ? j + 1 : lines.length).join("\n");
+      const token = `${prefix}FENCE${tokens.length}END`;
+      tokens.push({ token, lang, code: codeLines.join("\n"), raw: rawBlock });
+      out.push("", token, "");
+      i = closed ? j + 1 : lines.length;
+      continue;
+    }
+
+    out.push(line);
+    i += 1;
+  }
+
+  return { text: out.join("\n"), tokens };
+}
+
+function extractInlineCodeSpans(
+  text: string,
+  prefix: string,
+): { text: string; tokens: InlineCodeToken[] } {
+  const tokens: InlineCodeToken[] = [];
+  const lines = text.split("\n");
+
+  const processedLines = lines.map((line) => {
+    if (!line.includes("`")) return line;
+    let out = "";
+    let i = 0;
+    while (i < line.length) {
+      if (line[i] !== "`") {
+        out += line[i];
+        i += 1;
+        continue;
+      }
+
+      // Count opening backtick run
+      let openEnd = i;
+      while (openEnd < line.length && line[openEnd] === "`") {
+        openEnd += 1;
+      }
+      const tickLen = openEnd - i;
+
+      // Find matching closing backtick run of exact same length on this line
+      let scan = openEnd;
+      let matchStart = -1;
+      let matchEnd = -1;
+      while (scan < line.length) {
+        if (line[scan] !== "`") {
+          scan += 1;
+          continue;
+        }
+        let runEnd = scan;
+        while (runEnd < line.length && line[runEnd] === "`") {
+          runEnd += 1;
+        }
+        if (runEnd - scan === tickLen) {
+          matchStart = scan;
+          matchEnd = runEnd;
+          break;
+        }
+        scan = runEnd;
+      }
+
+      if (matchStart >= 0) {
+        let code = line.slice(openEnd, matchStart);
+        // CommonMark space trimming when both sides have spaces and content isn't all spaces
+        if (code.length >= 2 && code.startsWith(" ") && code.endsWith(" ") && /[^ ]/.test(code)) {
+          code = code.slice(1, -1);
+        }
+        const rawSlice = line.slice(i, matchEnd);
+        const token = `${prefix}ICODE${tokens.length}END`;
+        tokens.push({ token, code, raw: rawSlice });
+        out += token;
+        i = matchEnd;
+      } else {
+        // Unclosed backtick run: keep literal characters so it never bleeds across lines
+        out += line.slice(i, openEnd);
+        i = openEnd;
+      }
+    }
+    return out;
+  });
+
+  return { text: processedLines.join("\n"), tokens };
+}
+
 function isSimpleMarkdownBody(
   raw: string,
   resolveLocalImage?: (fsPath: string) => ResolvedLocalImage | null,
 ): string {
   let text = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const tokenPrefix = makeSafeTokenPrefix(text);
 
-  const fencedTokens: { token: string; lang: string; code: string }[] = [];
-  const inlineCodeTokens: { token: string; code: string }[] = [];
+  // 1. Protect fenced code blocks (``` and ~~~) and inline code spans (`...`, ``...``)
+  const fenceRes = extractFencedCodeBlocks(text, tokenPrefix);
+  text = fenceRes.text;
+  const fencedTokens = fenceRes.tokens;
+
+  const icodeRes = extractInlineCodeSpans(text, tokenPrefix);
+  text = icodeRes.text;
+  const inlineCodeTokens = icodeRes.tokens;
+
   const mathTokens: { token: string; display: boolean; tex: string }[] = [];
+  const tokenPattern = new RegExp(`${tokenPrefix}(?:FENCE|ICODE)\\d+END`);
+  const restoreRawTokensInTex = (s: string): string => {
+    let res = s;
+    for (const f of fencedTokens) res = replaceTokenAll(res, f.token, f.raw);
+    for (const c of inlineCodeTokens) res = replaceTokenAll(res, c.token, c.raw);
+    return res;
+  };
 
-  // 1. Protect fenced code blocks and inline code
-  text = text.replace(/```([^\n`]*)\n([\s\S]*?)```/g, (_m, lang, code) => {
-    const token = `FOLIUMFENCE${fencedTokens.length}TOKEN`;
-    fencedTokens.push({ token, lang: (lang || "").trim(), code });
-    return `\n\n${token}\n\n`;
-  });
-
-  text = text.replace(/`([^`\n]+)`/g, (_m, code) => {
-    const token = `FOLIUMICODE${inlineCodeTokens.length}TOKEN`;
-    inlineCodeTokens.push({ token, code });
-    return token;
-  });
-
-  // 2a. Extract double-escaped Markdown LaTeX blocks \\[...\\] and inline \\(...\\) first
+  // 2a. Extract double-escaped Markdown LaTeX blocks \\[...\\] and single-line \\(...\\) first
   text = text.replace(/\\\\\[([\s\S]*?)\\\\\]/g, (_m, g1) => {
-    const tex = normalizeLatex(g1 ?? "", true);
-    const token = `FOLIUMMATH${mathTokens.length}TOKEN`;
+    const tex = normalizeLatex(restoreRawTokensInTex(g1 ?? ""), true);
+    const token = `${tokenPrefix}MATH${mathTokens.length}END`;
     mathTokens.push({ token, display: true, tex });
     return `\n\n${token}\n\n`;
   });
 
-  text = text.replace(/\\\\\(([\s\S]*?)\\\\\)/g, (_m, g1) => {
+  text = text.replace(/\\\\\(([^\n]*?)\\\\\)/g, (full, g1) => {
+    if (tokenPattern.test(g1 ?? "")) return full;
     const tex = normalizeLatex(g1 ?? "", true);
-    const token = `FOLIUMMATH${mathTokens.length}TOKEN`;
+    const token = `${tokenPrefix}MATH${mathTokens.length}END`;
     mathTokens.push({ token, display: false, tex });
     return token;
   });
 
-  // 2b. Extract standard ChatGPT \[...\] / $$...$$ and \(...\) / $...$
+  // 2b. Extract standard ChatGPT \[...\] / $$...$$ and single-line \(...\) / $...$
   text = text.replace(/\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$/g, (_m, g1, g2) => {
-    const tex = normalizeLatex(g1 ?? g2 ?? "", false);
-    const token = `FOLIUMMATH${mathTokens.length}TOKEN`;
+    const tex = normalizeLatex(restoreRawTokensInTex(g1 ?? g2 ?? ""), false);
+    const token = `${tokenPrefix}MATH${mathTokens.length}END`;
     mathTokens.push({ token, display: true, tex });
     return `\n\n${token}\n\n`;
   });
 
   text = text.replace(
-    /\\\(([\s\S]*?)\\\)|(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)(?<!\\)\$/g,
-    (_m, g1, g2) => {
-      const tex = normalizeLatex(g1 ?? g2 ?? "", false);
-      const token = `FOLIUMMATH${mathTokens.length}TOKEN`;
+    /\\\(([^\n]*?)\\\)|(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)(?<!\\)\$/g,
+    (full, g1, g2) => {
+      const inner = g1 ?? g2 ?? "";
+      // Never swallow inline-code or fenced-code tokens across an unclosed $ or \(
+      if (tokenPattern.test(inner)) return full;
+      const tex = normalizeLatex(inner, false);
+      const token = `${tokenPrefix}MATH${mathTokens.length}END`;
       mathTokens.push({ token, display: false, tex });
       return token;
     },
@@ -324,8 +482,10 @@ function isSimpleMarkdownBody(
   text = text.replace(/([^\n])\n(\s*(?:[-*+]|\d+\.)\s+)/g, "$1\n\n$2");
 
   // Task items marker normalization before marked
-  text = text.replace(/^(\s*[-*+]\s+)\[ \]\s+/gm, "$1FOLIUMTASKUNCHECKED ");
-  text = text.replace(/^(\s*[-*+]\s+)\[[xX]\]\s+/gm, "$1FOLIUMTASKCHECKED ");
+  const taskUnchecked = `${tokenPrefix}TASKUNCHECKED`;
+  const taskChecked = `${tokenPrefix}TASKCHECKED`;
+  text = text.replace(/^(\s*[-*+]\s+)\[ \]\s+/gm, `$1${taskUnchecked} `);
+  text = text.replace(/^(\s*[-*+]\s+)\[[xX]\]\s+/gm, `$1${taskChecked} `);
 
   let html = marked.parse(text, { gfm: true, breaks: true, async: false }) as string;
 
@@ -333,10 +493,10 @@ function isSimpleMarkdownBody(
   html = html.replace(
     /<ul>([\s\S]*?)<\/ul>/g,
     (full, inner) => {
-      if (inner.includes("FOLIUMTASKUNCHECKED") || inner.includes("FOLIUMTASKCHECKED")) {
+      if (inner.includes(taskUnchecked) || inner.includes(taskChecked)) {
         const converted = inner
-          .replace(/<li>FOLIUMTASKUNCHECKED /g, '<li data-type="taskItem" data-checked="false"><p>')
-          .replace(/<li>FOLIUMTASKCHECKED /g, '<li data-type="taskItem" data-checked="true"><p>')
+          .replace(new RegExp(`<li>${taskUnchecked} `, "g"), '<li data-type="taskItem" data-checked="false"><p>')
+          .replace(new RegExp(`<li>${taskChecked} `, "g"), '<li data-type="taskItem" data-checked="true"><p>')
           .replace(/<\/li>/g, "</p></li>");
         return `<ul data-type="taskList">${converted}</ul>`;
       }
@@ -344,28 +504,28 @@ function isSimpleMarkdownBody(
     },
   );
 
-  // Restore inline code
+  // Restore inline code, fenced code blocks, and KaTeX math using $-safe string splits
   for (const { token, code } of inlineCodeTokens) {
-    html = html.replaceAll(token, `<code>${escapeHtml(code)}</code>`);
+    html = replaceTokenAll(html, token, `<code>${escapeHtml(code)}</code>`);
   }
 
-  // Restore fenced code blocks
   for (const { token, lang, code } of fencedTokens) {
     const cls = lang ? ` class="language-${escapeAttr(lang)}"` : "";
     const pre = `<pre><code${cls}>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`;
-    html = html.replace(new RegExp(`<p>\\s*${token}\\s*</p>`, "g"), pre);
-    html = html.replaceAll(token, pre);
+    html = replaceTokenAll(html, `<p>${token}</p>`, pre);
+    html = html.replace(new RegExp(`<p>\\s*${token}\\s*</p>`, "g"), () => pre);
+    html = replaceTokenAll(html, token, pre);
   }
 
-  // Restore KaTeX inline and block math nodes
   for (const { token, display, tex } of mathTokens) {
     if (display) {
       const tag = `<div data-math-block="true" data-tex="${escapeAttr(tex)}"></div>`;
-      html = html.replace(new RegExp(`<p>\\s*${token}\\s*</p>`, "g"), tag);
-      html = html.replaceAll(token, tag);
+      html = replaceTokenAll(html, `<p>${token}</p>`, tag);
+      html = html.replace(new RegExp(`<p>\\s*${token}\\s*</p>`, "g"), () => tag);
+      html = replaceTokenAll(html, token, tag);
     } else {
       const tag = `<span data-math-inline="true" data-tex="${escapeAttr(tex)}"></span>`;
-      html = html.replaceAll(token, tag);
+      html = replaceTokenAll(html, token, tag);
     }
   }
 
@@ -708,7 +868,13 @@ function serializeInline(nodes: JSONContent[] | undefined): string {
       const marks = node.marks ?? [];
       const hasCode = marks.some((m) => m.type === "code");
       if (hasCode) {
-        txt = `\`${txt}\``;
+        let maxRun = 0;
+        for (const m of txt.matchAll(/`+/g)) {
+          if (m[0].length > maxRun) maxRun = m[0].length;
+        }
+        const fence = "`".repeat(maxRun + 1);
+        const needsPad = maxRun > 0 && (txt.startsWith("`") || txt.endsWith("`"));
+        txt = needsPad ? `${fence} ${txt} ${fence}` : `${fence}${txt}${fence}`;
       } else {
         const link = marks.find((m) => m.type === "link");
         if (link) txt = `[${txt}](${link.attrs?.href ?? ""})`;

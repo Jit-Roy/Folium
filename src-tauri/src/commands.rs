@@ -278,7 +278,11 @@ pub fn create_topic(
     )
     .map_err(|e| {
         if e.to_string().contains("UNIQUE") {
-            format!("A note or folder named '{}' already exists.", trimmed)
+            if is_mod_flag != 0 {
+                format!("A module named '{}' already exists.", trimmed)
+            } else {
+                format!("A note named '{}' already exists.", trimmed)
+            }
         } else {
             e.to_string()
         }
@@ -303,13 +307,24 @@ pub fn rename_topic(state: State<'_, DbState>, id: i64, new_name: String) -> Res
         return Err("Name cannot be empty".into());
     }
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    let is_mod_flag: i64 = conn
+        .query_row(
+            "SELECT COALESCE(is_module, 0) FROM topics WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
     conn.execute(
         "UPDATE topics SET name = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
         params![trimmed, id],
     )
     .map_err(|e| {
         if e.to_string().contains("UNIQUE") {
-            format!("A note or folder named '{}' already exists.", trimmed)
+            if is_mod_flag != 0 {
+                format!("A module named '{}' already exists.", trimmed)
+            } else {
+                format!("A note named '{}' already exists.", trimmed)
+            }
         } else {
             e.to_string()
         }

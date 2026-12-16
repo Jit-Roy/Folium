@@ -1117,13 +1117,14 @@ fn insert_imported_topic(
         manifest.name.trim().to_string()
     };
 
+    let is_mod_flag: i64 = if is_module { 1 } else { 0 };
     let mut final_name = base_name.clone();
     let mut suffix = 1usize;
     loop {
         let exists: bool = conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM topics WHERE name = ?1)",
-                [&final_name],
+                "SELECT EXISTS(SELECT 1 FROM topics WHERE name = ?1 AND COALESCE(is_module, 0) = ?2)",
+                params![&final_name, is_mod_flag],
                 |r| r.get(0),
             )
             .unwrap_or(false);
@@ -1158,7 +1159,6 @@ fn insert_imported_topic(
             .unwrap_or(0),
     };
 
-    let is_mod_flag: i64 = if is_module { 1 } else { 0 };
     conn.execute(
         "INSERT INTO topics (name, uuid, is_deleted, order_index, is_module) VALUES (?1, ?2, 0, ?3, ?4)",
         params![final_name, final_uuid, order_index, is_mod_flag],

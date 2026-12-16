@@ -25,6 +25,18 @@ import { api } from "../api";
 import type { TopicNode } from "../types";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 
+type ExplorerHistoryEntry =
+  | {
+      type: "move";
+      moves: Array<{ id: number; fromParentId: number | null; toParentId: number | null }>;
+    }
+  | {
+      type: "rename";
+      id: number;
+      oldName: string;
+      newName: string;
+    };
+
 interface NotesSidebarProps {
   topics: TopicNode[];
   selectedTopicId: number | null;
@@ -80,8 +92,9 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
   const [hoveredId, setHoveredId] = useState<number | null>(null);
   const [scopedBarHovered, setScopedBarHovered] = useState(false);
   const [activeAddMenuId, setActiveAddMenuId] = useState<number | null>(null);
-  const [draggedId, setDraggedId] = useState<number | null>(null);
-  const [cutTopicId, setCutTopicId] = useState<number | null>(null);
+  const [draggedIds, setDraggedIds] = useState<number[]>([]);
+  const [cutTopicIds, setCutTopicIds] = useState<number[]>([]);
+  const [multiSelectedIds, setMultiSelectedIds] = useState<number[]>([]);
   const [treeFocus, setTreeFocus] = useState<{ kind: "node"; id: number } | { kind: "root" } | null>(
     null,
   );
@@ -92,6 +105,11 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
 
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const treeContainerRef = useRef<HTMLDivElement | null>(null);
+  const selectionAnchorIdRef = useRef<number | null>(null);
+  const renameCommittedRef = useRef(false);
+  const undoStackRef = useRef<ExplorerHistoryEntry[]>([]);
+  const redoStackRef = useRef<ExplorerHistoryEntry[]>([]);
+  const historyBusyRef = useRef(false);
 
   useEffect(() => {
     onPersistState({
@@ -151,22 +169,31 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     return m;
   }, [topics]);
 
-  // Clear scopedRootId / cutTopicId / treeFocus if that topic was deleted
+  // Clear scopedRootId / cutTopicIds / multiSelectedIds / treeFocus if topics were deleted
   useEffect(() => {
     if (scopedRootId !== null && topics.length > 0 && !topicsById.has(scopedRootId)) {
       setScopedRootId(null);
     }
-    if (cutTopicId !== null && !topicsById.has(cutTopicId)) {
-      setCutTopicId(null);
-    }
+    setCutTopicIds((prev) => {
+      const next = prev.filter((id) => topicsById.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+    setMultiSelectedIds((prev) => {
+      const next = prev.filter((id) => topicsById.has(id));
+      return next.length === prev.length ? prev : next;
+    });
     if (treeFocus?.kind === "node" && topics.length > 0 && !topicsById.has(treeFocus.id)) {
       setTreeFocus(null);
     }
-  }, [scopedRootId, cutTopicId, treeFocus, topics.length, topicsById]);
+  }, [scopedRootId, treeFocus, topics.length, topicsById]);
 
   useEffect(() => {
     if (selectedTopicId !== null) {
       setTreeFocus({ kind: "node", id: selectedTopicId });
+      setMultiSelectedIds([selectedTopicId]);
+      selectionAnchorIdRef.current = selectedTopicId;
+    } else {
+      setMultiSelectedIds([]);
     }
   }, [selectedTopicId]);
 
@@ -210,6 +237,26 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     if (collapsedAll) return expandedIds.has(id);
     return !expandedIds.has(-id);
   };
+
+  const visibleTreeOrder = useMemo(() => {
+    const order: number[] = [];
+    const walk = (parentId: number | null) => {
+      const list = (childrenMap.get(parentId) ?? []).filter((t) => visibleIds.has(t.id));
+      for (const node of list) {
+        order.push(node.id);
+        const nodeExpanded = search.trim()
+          ? true
+          : collapsedAll
+            ? expandedIds.has(node.id)
+            : !expandedIds.has(-node.id);
+        if (nodeExpanded) {
+          walk(node.id);
+        }
+      }
+    };
+    walk(effectiveRootParentId);
+    return order;
+  }, [childrenMap, visibleIds, effectiveRootParentId, search, collapsedAll, expandedIds]);
 
   const toggleExpand = (id: number) => {
     setExpandedIds((prev) => {
@@ -261,13 +308,28 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     }
   };
 
-  const submitRename = async (id: number) => {
+  const startRename = (id: number, currentName: string) => {
+    renameCommittedRef.current = false;
+    setRenamingId(id);
+    setRenameText(currentName);
+  };
+
+  const submitRename = async (id: number, restoreFocus = false) => {
+    if (renameCommittedRef.current) return;
+    renameCommittedRef.current = true;
     const trimmed = renameText.trim();
+    const prevName = topicsById.get(id)?.name ?? "";
     setRenamingId(null);
-    if (!trimmed) return;
+    if (restoreFocus) focusTree();
+    if (!trimmed || trimmed === prevName) return;
     try {
       setErrorMsg(null);
       await api.renameTopic(id, trimmed);
+      undoStackRef.current = [
+        ...undoStackRef.current.slice(-49),
+        { type: "rename", id, oldName: prevName, newName: trimmed },
+      ];
+      redoStackRef.current = [];
       await onTreeChanged();
     } catch (e) {
       setErrorMsg(String(e));
@@ -280,15 +342,46 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     if (scopedRootId !== null && deleted.includes(scopedRootId)) {
       setScopedRootId(null);
     }
-    if (cutTopicId !== null && deleted.includes(cutTopicId)) {
-      setCutTopicId(null);
-    }
+    setCutTopicIds((prev) => prev.filter((cid) => !deleted.includes(cid)));
+    setMultiSelectedIds((prev) => prev.filter((sid) => !deleted.includes(sid)));
     await onTreeChanged(deleted);
+  };
+
+  const handleDeleteMany = async (ids: number[]) => {
+    const targets = pruneNestedIds(ids);
+    if (targets.length === 0) return;
+    setConfirmDeleteId(null);
+    const allDeleted = new Set<number>();
+    for (const id of targets) {
+      if (allDeleted.has(id)) continue;
+      const deleted = await api.deleteTopic(id);
+      for (const d of deleted) allDeleted.add(d);
+    }
+    if (scopedRootId !== null && allDeleted.has(scopedRootId)) {
+      setScopedRootId(null);
+    }
+    setCutTopicIds((prev) => prev.filter((cid) => !allDeleted.has(cid)));
+    setMultiSelectedIds((prev) => prev.filter((sid) => !allDeleted.has(sid)));
+    await onTreeChanged(Array.from(allDeleted));
   };
 
   const focusTree = () => {
     window.requestAnimationFrame(() => {
       treeContainerRef.current?.focus({ preventScroll: true });
+    });
+  };
+
+  const pruneNestedIds = (ids: number[]): number[] => {
+    const idSet = new Set(ids.filter((id) => topicsById.has(id)));
+    return Array.from(idSet).filter((id) => {
+      let cur = topicsById.get(id)?.parent_id ?? null;
+      const seen = new Set<number>();
+      while (cur !== null && !seen.has(cur)) {
+        if (idSet.has(cur)) return false;
+        seen.add(cur);
+        cur = topicsById.get(cur)?.parent_id ?? null;
+      }
+      return true;
     });
   };
 
@@ -305,6 +398,11 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     return false;
   };
 
+  const canPasteIdsInto = (sourceIds: number[], targetParentId: number | null): boolean => {
+    if (sourceIds.length === 0) return false;
+    return sourceIds.every((id) => !isInvalidMoveTarget(id, targetParentId));
+  };
+
   const getPasteTargetParentId = (targetNodeId: number | null): number | null => {
     if (targetNodeId === null) return effectiveRootParentId;
     const targetNode = topicsById.get(targetNodeId);
@@ -312,12 +410,24 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     return isModule(targetNode) ? targetNode.id : (targetNode.parent_id ?? null);
   };
 
-  const moveTopicToParent = async (
-    sourceId: number,
+  const moveTopicsToParent = async (
+    sourceIds: number[],
     targetParentId: number | null,
     expandTarget = false,
+    recordHistory = true,
   ) => {
-    await api.moveTopic(sourceId, targetParentId);
+    const validIds = pruneNestedIds(sourceIds);
+    const toMove = validIds.filter(
+      (id) => (topicsById.get(id)?.parent_id ?? null) !== targetParentId,
+    );
+    const moves = toMove.map((id) => ({
+      id,
+      fromParentId: topicsById.get(id)?.parent_id ?? null,
+      toParentId: targetParentId,
+    }));
+    for (const id of toMove) {
+      await api.moveTopic(id, targetParentId);
+    }
     if (targetParentId !== null && expandTarget) {
       setExpandedIds((prev) => {
         const next = new Set(prev);
@@ -326,52 +436,154 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
         return next;
       });
     }
-    await onTreeChanged();
-  };
-
-  const handleDropOn = async (targetParentId: number | null) => {
-    if (draggedId === null || draggedId === targetParentId) return;
-    const movingId = draggedId;
-    try {
-      setErrorMsg(null);
-      await moveTopicToParent(movingId, targetParentId);
-      if (cutTopicId === movingId) {
-        setCutTopicId(null);
+    if (toMove.length > 0) {
+      if (recordHistory) {
+        undoStackRef.current = [
+          ...undoStackRef.current.slice(-49),
+          { type: "move", moves },
+        ];
+        redoStackRef.current = [];
       }
-      setDraggedId(null);
-    } catch (e) {
-      setErrorMsg(String(e));
-      setDraggedId(null);
+      await onTreeChanged();
     }
   };
 
-  const handleCutNode = (id: number) => {
-    if (!topicsById.has(id)) return;
+  const applyHistoryEntry = async (
+    entry: ExplorerHistoryEntry,
+    direction: "undo" | "redo",
+  ): Promise<boolean> => {
+    if (entry.type === "rename") {
+      if (!topicsById.has(entry.id)) {
+        setErrorMsg("Cannot undo/redo rename: item was deleted.");
+        return false;
+      }
+      const targetName = direction === "undo" ? entry.oldName : entry.newName;
+      await api.renameTopic(entry.id, targetName);
+      await onTreeChanged();
+      setMultiSelectedIds([entry.id]);
+      setTreeFocus({ kind: "node", id: entry.id });
+      return true;
+    }
+
+    const activeMoves = entry.moves.filter((m) => topicsById.has(m.id));
+    if (activeMoves.length === 0) {
+      setErrorMsg("Cannot undo/redo move: items were deleted.");
+      return false;
+    }
+    const parentsToExpand = new Set<number>();
+    for (const m of activeMoves) {
+      const destRaw = direction === "undo" ? m.fromParentId : m.toParentId;
+      const dest =
+        destRaw !== null && topicsById.has(destRaw) && !isInvalidMoveTarget(m.id, destRaw)
+          ? destRaw
+          : null;
+      await api.moveTopic(m.id, dest);
+      if (dest !== null) parentsToExpand.add(dest);
+    }
+    if (parentsToExpand.size > 0) {
+      setExpandedIds((prev) => {
+        const next = new Set(prev);
+        for (const pid of parentsToExpand) {
+          if (collapsedAll) next.add(pid);
+          else next.delete(-pid);
+        }
+        return next;
+      });
+    }
+    await onTreeChanged();
+    const movedIds = activeMoves.map((m) => m.id);
+    setMultiSelectedIds(movedIds);
+    setTreeFocus({ kind: "node", id: movedIds[0] });
+    return true;
+  };
+
+  const handleExplorerUndo = async () => {
+    if (historyBusyRef.current || undoStackRef.current.length === 0) return;
+    const entry = undoStackRef.current.pop()!;
+    historyBusyRef.current = true;
+    try {
+      setErrorMsg(null);
+      const ok = await applyHistoryEntry(entry, "undo");
+      if (ok) {
+        redoStackRef.current = [...redoStackRef.current.slice(-49), entry];
+      }
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      historyBusyRef.current = false;
+      focusTree();
+    }
+  };
+
+  const handleExplorerRedo = async () => {
+    if (historyBusyRef.current || redoStackRef.current.length === 0) return;
+    const entry = redoStackRef.current.pop()!;
+    historyBusyRef.current = true;
+    try {
+      setErrorMsg(null);
+      const ok = await applyHistoryEntry(entry, "redo");
+      if (ok) {
+        undoStackRef.current = [...undoStackRef.current.slice(-49), entry];
+      }
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      historyBusyRef.current = false;
+      focusTree();
+    }
+  };
+
+  const handleDropOn = async (targetParentId: number | null) => {
+    if (draggedIds.length === 0) return;
+    const movingIds = pruneNestedIds(draggedIds);
+    if (!canPasteIdsInto(movingIds, targetParentId)) {
+      setDraggedIds([]);
+      return;
+    }
+    try {
+      setErrorMsg(null);
+      await moveTopicsToParent(movingIds, targetParentId, true);
+      const movingSet = new Set(movingIds);
+      setCutTopicIds((prev) => prev.filter((id) => !movingSet.has(id)));
+      setDraggedIds([]);
+    } catch (e) {
+      setErrorMsg(String(e));
+      setDraggedIds([]);
+    }
+  };
+
+  const handleCutNodes = (ids: number[], focusId?: number) => {
+    const pruned = pruneNestedIds(ids);
+    if (pruned.length === 0) return;
     setErrorMsg(null);
-    setCutTopicId(id);
-    setTreeFocus({ kind: "node", id });
+    setCutTopicIds(pruned);
+    const fId = focusId ?? pruned[0];
+    setTreeFocus({ kind: "node", id: fId });
     focusTree();
   };
 
   const handlePasteInto = async (targetParentId: number | null) => {
-    if (cutTopicId === null) return;
-    const sourceNode = topicsById.get(cutTopicId);
-    if (!sourceNode) {
-      setCutTopicId(null);
+    const validIds = pruneNestedIds(cutTopicIds);
+    if (validIds.length === 0) {
+      setCutTopicIds([]);
       return;
     }
-    if (isInvalidMoveTarget(cutTopicId, targetParentId)) {
+    if (!canPasteIdsInto(validIds, targetParentId)) {
       setErrorMsg("Cannot move a module into itself or its own sub-module.");
       return;
     }
-    if ((sourceNode.parent_id ?? null) === targetParentId) {
-      setCutTopicId(null);
+    const toMove = validIds.filter(
+      (id) => (topicsById.get(id)?.parent_id ?? null) !== targetParentId,
+    );
+    if (toMove.length === 0) {
+      setCutTopicIds([]);
       return;
     }
     try {
       setErrorMsg(null);
-      await moveTopicToParent(cutTopicId, targetParentId, true);
-      setCutTopicId(null);
+      await moveTopicsToParent(validIds, targetParentId, true);
+      setCutTopicIds([]);
+      focusTree();
     } catch (e) {
       setErrorMsg(String(e));
     }
@@ -390,31 +602,57 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     }
     if (renamingId !== null || creatingParentId !== undefined) return;
 
-    if (e.key === "Escape" && cutTopicId !== null) {
+    if (e.key === "Escape") {
+      if (cutTopicIds.length > 0) {
+        e.preventDefault();
+        setCutTopicIds([]);
+        return;
+      }
+      if (multiSelectedIds.length > 1) {
+        e.preventDefault();
+        setMultiSelectedIds(selectedTopicId !== null ? [selectedTopicId] : []);
+        return;
+      }
+    }
+
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const key = e.key.toLowerCase();
+
+    if (key === "z" && !e.shiftKey) {
       e.preventDefault();
-      setCutTopicId(null);
+      e.stopPropagation();
+      void handleExplorerUndo();
+      return;
+    }
+    if ((key === "y" && !e.shiftKey) || (key === "z" && e.shiftKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      void handleExplorerRedo();
       return;
     }
 
-    const isMod = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;
-    if (!isMod) return;
+    if (e.shiftKey) return;
 
-    const key = e.key.toLowerCase();
     if (key === "x") {
-      const cutId =
-        treeFocus?.kind === "node"
-          ? treeFocus.id
-          : treeFocus?.kind === "root"
-            ? null
-            : selectedTopicId;
-      if (cutId !== null && topicsById.has(cutId)) {
+      const rawIds =
+        multiSelectedIds.length > 0
+          ? multiSelectedIds
+          : treeFocus?.kind === "node"
+            ? [treeFocus.id]
+            : treeFocus?.kind === "root"
+              ? []
+              : selectedTopicId !== null
+                ? [selectedTopicId]
+                : [];
+      const cutIds = pruneNestedIds(rawIds);
+      if (cutIds.length > 0) {
         e.preventDefault();
         e.stopPropagation();
         setErrorMsg(null);
-        setCutTopicId(cutId);
+        setCutTopicIds(cutIds);
       }
     } else if (key === "v") {
-      if (cutTopicId === null) return;
+      if (cutTopicIds.length === 0) return;
       e.preventDefault();
       e.stopPropagation();
       const targetParentId =
@@ -535,10 +773,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
           <button
             className="sidebar-action-btn"
             title="Rename"
-            onClick={() => {
-              setRenamingId(node.id);
-              setRenameText(node.name);
-            }}
+            onClick={() => startRename(node.id, node.name)}
           >
             <Edit3 size={14} />
           </button>
@@ -577,13 +812,15 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
           const nodeIsModule = isModule(node);
           const hasExpandable = nodeIsModule || kids.length > 0 || creatingParentId === node.id;
           const open = isExpanded(node.id);
-          const selected = selectedTopicId === node.id;
+          const selected =
+            multiSelectedIds.length > 0
+              ? multiSelectedIds.includes(node.id)
+              : selectedTopicId === node.id;
           const hovered = hoveredId === node.id;
           const confirming = confirmDeleteId === node.id;
-          const isCut = cutTopicId === node.id;
+          const isCut = cutTopicIds.includes(node.id);
           const pasteTargetForNode = getPasteTargetParentId(node.id);
-          const canPasteHere =
-            cutTopicId !== null && !isInvalidMoveTarget(cutTopicId, pasteTargetForNode);
+          const canPasteHere = canPasteIdsInto(cutTopicIds, pasteTargetForNode);
 
           return (
             <div key={node.id} style={{ position: "relative" }}>
@@ -608,7 +845,11 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                 draggable={renamingId !== node.id}
                 onDragStart={(e) => {
                   e.stopPropagation();
-                  setDraggedId(node.id);
+                  const ids =
+                    multiSelectedIds.includes(node.id) && multiSelectedIds.length > 1
+                      ? pruneNestedIds(multiSelectedIds)
+                      : [node.id];
+                  setDraggedIds(ids);
                 }}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => {
@@ -618,10 +859,46 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                 }}
                 onMouseEnter={() => setHoveredId(node.id)}
                 onMouseLeave={() => setHoveredId((prev) => (prev === node.id ? null : prev))}
-                onClick={() => {
+                onClick={(e) => {
                   setTreeFocus({ kind: "node", id: node.id });
                   treeContainerRef.current?.focus({ preventScroll: true });
-                  if (nodeIsModule && selectedTopicId === node.id) {
+
+                  if (e.ctrlKey || e.metaKey) {
+                    e.stopPropagation();
+                    setMultiSelectedIds((prev) => {
+                      const base =
+                        prev.length > 0
+                          ? prev
+                          : selectedTopicId !== null && topicsById.has(selectedTopicId)
+                            ? [selectedTopicId]
+                            : [];
+                      if (base.includes(node.id)) {
+                        return base.filter((id) => id !== node.id);
+                      }
+                      return [...base, node.id];
+                    });
+                    selectionAnchorIdRef.current = node.id;
+                    return;
+                  }
+
+                  if (e.shiftKey) {
+                    e.stopPropagation();
+                    const anchor = selectionAnchorIdRef.current ?? selectedTopicId ?? node.id;
+                    const startIdx = visibleTreeOrder.indexOf(anchor);
+                    const endIdx = visibleTreeOrder.indexOf(node.id);
+                    if (startIdx >= 0 && endIdx >= 0) {
+                      const lo = Math.min(startIdx, endIdx);
+                      const hi = Math.max(startIdx, endIdx);
+                      setMultiSelectedIds(visibleTreeOrder.slice(lo, hi + 1));
+                    } else {
+                      setMultiSelectedIds([node.id]);
+                    }
+                    return;
+                  }
+
+                  setMultiSelectedIds([node.id]);
+                  selectionAnchorIdRef.current = node.id;
+                  if (nodeIsModule && selectedTopicId === node.id && multiSelectedIds.length <= 1) {
                     toggleExpand(node.id);
                   }
                   onSelectTopic(node.id);
@@ -630,6 +907,14 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                   e.preventDefault();
                   e.stopPropagation();
                   setActiveAddMenuId(null);
+                  const inMulti =
+                    multiSelectedIds.length > 1 && multiSelectedIds.includes(node.id);
+                  const effectiveTargets = inMulti ? pruneNestedIds(multiSelectedIds) : [node.id];
+                  if (!inMulti) {
+                    setMultiSelectedIds([node.id]);
+                    selectionAnchorIdRef.current = node.id;
+                  }
+                  const multiCount = effectiveTargets.length;
                   const items: ContextMenuEntry[] = [
                     {
                       key: "open",
@@ -681,22 +966,22 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                       key: "rename",
                       label: "Rename",
                       icon: <Edit3 size={13} />,
-                      onClick: () => {
-                        setRenamingId(node.id);
-                        setRenameText(node.name);
-                      },
+                      onClick: () => startRename(node.id, node.name),
                     },
                     { type: "divider", key: "d-clip" },
                     {
                       key: "cut",
-                      label: "Cut",
+                      label: multiCount > 1 ? `Cut (${multiCount} items)` : "Cut",
                       icon: <Scissors size={13} />,
                       shortcut: "Ctrl+X",
-                      onClick: () => handleCutNode(node.id),
+                      onClick: () => handleCutNodes(effectiveTargets, node.id),
                     },
                     {
                       key: "paste",
-                      label: "Paste",
+                      label:
+                        cutTopicIds.length > 1
+                          ? `Paste (${cutTopicIds.length} items)`
+                          : "Paste",
                       icon: <ClipboardPaste size={13} />,
                       shortcut: "Ctrl+V",
                       disabled: !canPasteHere,
@@ -708,10 +993,16 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                     { type: "divider", key: "d2" },
                     {
                       key: "delete",
-                      label: "Delete",
+                      label: multiCount > 1 ? `Delete (${multiCount} items)` : "Delete",
                       icon: <Trash2 size={13} />,
                       danger: true,
-                      onClick: () => setConfirmDeleteId(node.id),
+                      onClick: () => {
+                        if (multiCount > 1) {
+                          void handleDeleteMany(effectiveTargets);
+                        } else {
+                          setConfirmDeleteId(node.id);
+                        }
+                      },
                     },
                   );
                   setCtxMenu({ x: e.clientX, y: e.clientY, items });
@@ -788,10 +1079,18 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                     onChange={(e) => setRenameText(e.target.value)}
                     onClick={(e) => e.stopPropagation()}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") submitRename(node.id);
-                      if (e.key === "Escape") setRenamingId(null);
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void submitRename(node.id, true);
+                      }
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        renameCommittedRef.current = true;
+                        setRenamingId(null);
+                        focusTree();
+                      }
                     }}
-                    onBlur={() => submitRename(node.id)}
+                    onBlur={() => void submitRename(node.id, false)}
                     style={inlineInputStyle}
                   />
                 ) : (
@@ -867,6 +1166,8 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
 
   return (
     <div
+      tabIndex={-1}
+      onKeyDown={handleTreeKeyDown}
       style={{
         width: "100%",
         flex: 1,
@@ -876,6 +1177,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
+        outline: "none",
       }}
     >
       {/* Top Workspace / Module Dropdown Header + Collapse Sidebar Button */}
@@ -1190,8 +1492,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
           e.stopPropagation();
           setActiveAddMenuId(null);
           const pasteTarget = scopedRootTopic.id;
-          const canPasteHere =
-            cutTopicId !== null && !isInvalidMoveTarget(cutTopicId, pasteTarget);
+          const canPasteHere = canPasteIdsInto(cutTopicIds, pasteTarget);
           setCtxMenu({
             x: e.clientX,
             y: e.clientY,
@@ -1236,10 +1537,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                 key: "rename",
                 label: "Rename",
                 icon: <Edit3 size={13} />,
-                onClick: () => {
-                  setRenamingId(scopedRootTopic.id);
-                  setRenameText(scopedRootTopic.name);
-                },
+                onClick: () => startRename(scopedRootTopic.id, scopedRootTopic.name),
               },
               { type: "divider", key: "d-clip" },
               {
@@ -1325,10 +1623,18 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
               onChange={(e) => setRenameText(e.target.value)}
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => {
-                if (e.key === "Enter") submitRename(scopedRootTopic.id);
-                if (e.key === "Escape") setRenamingId(null);
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void submitRename(scopedRootTopic.id, true);
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  renameCommittedRef.current = true;
+                  setRenamingId(null);
+                  focusTree();
+                }
               }}
-              onBlur={() => submitRename(scopedRootTopic.id)}
+              onBlur={() => void submitRename(scopedRootTopic.id, false)}
               style={{ ...inlineInputStyle, fontSize: 11.5, padding: "1px 5px" }}
             />
           ) : (
@@ -1382,6 +1688,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
         onKeyDown={handleTreeKeyDown}
         onClick={(e) => {
           if (e.target === e.currentTarget) {
+            setMultiSelectedIds([]);
             setTreeFocus({ kind: "root" });
             treeContainerRef.current?.focus({ preventScroll: true });
           }
@@ -1400,8 +1707,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
           e.preventDefault();
           e.stopPropagation();
           setActiveAddMenuId(null);
-          const canPasteAtRoot =
-            cutTopicId !== null && !isInvalidMoveTarget(cutTopicId, effectiveRootParentId);
+          const canPasteAtRoot = canPasteIdsInto(cutTopicIds, effectiveRootParentId);
           const items: ContextMenuEntry[] = [
             {
               key: "new-note",

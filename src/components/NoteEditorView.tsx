@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Extension } from "@tiptap/core";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
-import { NodeSelection, TextSelection } from "@tiptap/pm/state";
+import { NodeSelection, Plugin, TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import Underline from "@tiptap/extension-underline";
 import Link from "@tiptap/extension-link";
@@ -496,6 +497,32 @@ interface Props {
   registerFlush: (fn: () => Promise<void>) => () => void;
 }
 
+const CodeMarkSplitGuard = Extension.create({
+  name: "foliumCodeMarkSplitGuard",
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        appendTransaction(transactions, oldState, newState) {
+          if (!transactions.some((tr) => tr.docChanged)) return null;
+          if (transactions.some((tr) => tr.getMeta("paste") || tr.getMeta("history$"))) return null;
+          const { selection } = newState;
+          if (!selection.empty) return null;
+          const { $from } = selection;
+          // When Enter creates a new empty block/list item, clear sticky inline `code` marks
+          if ($from.parent.type.name === "codeBlock") return null;
+          if ($from.parent.content.size !== 0) return null;
+          if (oldState.selection.$from.parent === $from.parent) return null;
+          const codeMark = newState.schema.marks.code;
+          if (!codeMark) return null;
+          const activeMarks = newState.storedMarks ?? $from.marks();
+          if (!activeMarks.some((m) => m.type === codeMark)) return null;
+          return newState.tr.removeStoredMark(codeMark);
+        },
+      }),
+    ];
+  },
+});
+
 export const NoteEditorView: React.FC<Props> = ({
   openTabIds,
   activeTopicId,
@@ -927,6 +954,7 @@ export const NoteEditorView: React.FC<Props> = ({
       QaAnswer,
       MathInline,
       MathBlock,
+      CodeMarkSplitGuard,
     ],
     editorProps: {
       attributes: {

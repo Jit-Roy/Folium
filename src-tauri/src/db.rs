@@ -140,7 +140,7 @@ pub fn init_connection(db_path: &PathBuf) -> rusqlite::Result<Connection> {
         "
         CREATE TABLE IF NOT EXISTS topics (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name VARCHAR(255) NOT NULL UNIQUE,
+            name VARCHAR(255) NOT NULL,
             is_deleted BOOLEAN NOT NULL DEFAULT 0,
             order_index INTEGER NOT NULL DEFAULT 0,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -280,5 +280,149 @@ pub fn init_connection(db_path: &PathBuf) -> rusqlite::Result<Connection> {
         }
     }
 
+    // Migrate legacy single-column UNIQUE(name) on topics to UNIQUE(name, is_module)
+    // so a Note and a Module can share the same name while Notes stay unique among Notes
+    // and Modules stay unique among Modules.
+    let mut needs_name_unique_migration = false;
+    {
+        let mut idx_stmt = conn.prepare("PRAGMA index_list(topics)")?;
+        let idx_names: Vec<(String, i64)> = idx_stmt
+            .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?
+            .filter_map(|r| r.ok())
+            .collect();
+        for (idx_name, is_unique) in idx_names {
+            if is_unique == 0 {
+                continue;
+            }
+            let safe_idx = idx_name.replace('"', "\"\"");
+            let mut info_stmt = conn.prepare(&format!("PRAGMA index_info(\"{}\")", safe_idx))?;
+            let cols: Vec<String> = info_stmt
+                .query_map([], |r| r.get::<_, String>(2))?
+                .filter_map(|r| r.ok())
+                .collect();
+            if cols.len() == 1 && cols[0] == "name" {
+                needs_name_unique_migration = true;
+                break;
+            }
+        }
+    }
+    if needs_name_unique_migration {
+        conn.execute_batch(
+            "
+            PRAGMA foreign_keys = OFF;
+            BEGIN TRANSACTION;
+            CREATE TABLE topics_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name VARCHAR(255) NOT NULL,
+                is_deleted BOOLEAN NOT NULL DEFAULT 0,
+                order_index INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                uuid TEXT,
+                is_module BOOLEAN NOT NULL DEFAULT 0
+            );
+            INSERT INTO topics_new (id, name, is_deleted, order_index, created_at, updated_at, uuid, is_module)
+            SELECT id, name, is_deleted, order_index, created_at, updated_at, uuid, COALESCE(is_module, 0)
+            FROM topics;
+            DROP TABLE topics;
+            ALTER TABLE topics_new RENAME TO topics;
+            CREATE INDEX IF NOT EXISTS ix_topics_deleted_order ON topics (is_deleted, order_index);
+            CREATE UNIQUE INDEX IF NOT EXISTS ix_topics_uuid ON topics (uuid);
+            COMMIT;
+            PRAGMA foreign_keys = ON;
+            ",
+        )?;
+    }
+    conn.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_topics_name_kind ON topics (name, is_module);",
+    )?;
+
     Ok(conn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_unique_name_to_per_kind_and_enforces_rules() {
+        let dir = std::env::temp_dir().join(format!("folium_db_test_{}", new_uuid()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db_path = dir.join("test.db");
+
+        // Seed a legacy DB with global UNIQUE(name) plus child notes & hierarchy
+        {
+            let legacy = Connection::open(&db_path).unwrap();
+            legacy
+                .execute_batch(
+                    "
+                    CREATE TABLE topics (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        name VARCHAR(255) NOT NULL UNIQUE,
+                        is_deleted BOOLEAN NOT NULL DEFAULT 0,
+                        order_index INTEGER NOT NULL DEFAULT 0,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        uuid TEXT,
+                        is_module BOOLEAN NOT NULL DEFAULT 0
+                    );
+                    CREATE TABLE topic_hierarchy (
+                        parent_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+                        child_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+                        PRIMARY KEY (parent_id, child_id)
+                    );
+                    CREATE TABLE notes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        topic_id INTEGER REFERENCES topics(id) ON DELETE CASCADE,
+                        title VARCHAR(255),
+                        content TEXT NOT NULL DEFAULT '',
+                        section_type VARCHAR(50) DEFAULT 'NOTES',
+                        is_daily BOOLEAN DEFAULT 0,
+                        daily_date VARCHAR(50),
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    );
+                    INSERT INTO topics (id, name, uuid, is_module) VALUES (1, 'History', 'u1', 1);
+                    INSERT INTO topics (id, name, uuid, is_module) VALUES (2, 'Ancient', 'u2', 0);
+                    INSERT INTO topic_hierarchy (parent_id, child_id) VALUES (1, 2);
+                    INSERT INTO notes (topic_id, content, section_type) VALUES (2, '<p>kept</p>', 'NOTES');
+                    ",
+                )
+                .unwrap();
+        }
+
+        let conn = init_connection(&db_path).unwrap();
+
+        // Existing hierarchy and notes preserved
+        let note_html: String = conn
+            .query_row("SELECT content FROM notes WHERE topic_id = 2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(note_html, "<p>kept</p>");
+
+        // Note named 'History' allowed alongside Module named 'History'
+        conn.execute(
+            "INSERT INTO topics (name, uuid, is_module) VALUES ('History', 'u3', 0)",
+            [],
+        )
+        .unwrap();
+
+        // Duplicate Note named 'History' rejected
+        assert!(conn
+            .execute(
+                "INSERT INTO topics (name, uuid, is_module) VALUES ('History', 'u4', 0)",
+                [],
+            )
+            .is_err());
+
+        // Duplicate Module named 'History' rejected
+        assert!(conn
+            .execute(
+                "INSERT INTO topics (name, uuid, is_module) VALUES ('History', 'u5', 1)",
+                [],
+            )
+            .is_err());
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
