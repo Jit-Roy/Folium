@@ -21,6 +21,10 @@
 
 **Folium** is an offline-first technical study notebook and knowledge workspace built with a Rust + SQLite backend, self-contained `.folium` archive storage, and a dark monochrome + mauve Tauri v2 + React interface. It combines a VS Code-style nested module explorer, a rich TipTap editor with native KaTeX math, multi-column image/text layouts, GFM tables, active-recall Q&A cards with ChatGPT/Gemini auto-split, independent **Master** and **Study Copy** modes for progressive study elimination, synchronized two-way Raw Markdown split view, a live Outline, and an embedded multi-tab WebView2 Reference Browser.
 
+<div align="center">
+  <img src="src/assets/folium_demo.png" alt="Folium Workspace Demo" width="100%" />
+</div>
+
 ---
 
 ## Prebuilt Release (Windows x64)
