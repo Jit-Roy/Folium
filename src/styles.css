@@ -51,6 +51,10 @@ body,
   user-select: text;
 }
 
+.folium-editor--split .folium-editor {
+  padding: 16px 0 120px 0;
+}
+
 .folium-editor p.is-editor-empty:first-child::before {
   content: attr(data-placeholder);
   float: left;

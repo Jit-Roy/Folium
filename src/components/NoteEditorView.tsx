@@ -81,6 +81,7 @@ import {
   tiptapJsonToMarkdownWithLineMap,
   type BlockLineRange,
 } from "../lib/markdown";
+import { computeScrollAnchors, mapScrollPosition } from "../lib/scrollSync";
 import type {
   CopyMode,
   ModuleSectionType,
@@ -2545,7 +2546,7 @@ ${body}
     scrollLockRef.current.timer = window.setTimeout(() => {
       scrollLockRef.current.source = null;
       scrollLockRef.current.timer = null;
-    }, 100);
+    }, 60);
   }, []);
 
   const buildScrollAnchors = useCallback(() => {
@@ -2554,33 +2555,33 @@ ${body}
     if (!ta || !canvas) return null;
     const maxRaw = Math.max(0, ta.scrollHeight - ta.clientHeight);
     const maxCanvas = Math.max(0, canvas.scrollHeight - canvas.clientHeight);
-    if (maxRaw <= 1 || maxCanvas <= 1) return { anchors: [{ rawY: 0, canvasY: 0 }], maxRaw, maxCanvas };
 
     const pm = canvas.querySelector(".ProseMirror");
-    const pmChildren = pm ? (Array.from(pm.children) as HTMLElement[]) : [];
+    const pmChildren = pm
+      ? (Array.from(pm.children) as HTMLElement[]).filter(
+          (el) =>
+            !el.classList.contains("ProseMirror-gapcursor") &&
+            !el.classList.contains("ProseMirror-widget"),
+        )
+      : [];
     const canvasRect = canvas.getBoundingClientRect();
-    const ranges = blockLineRangesRef.current;
-    const topPxByLine = rawLineMetricsRef.current.tops;
+    const blockRects = pmChildren.map((el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        top: r.top - canvasRect.top + canvas.scrollTop - 16,
+        bottom: r.bottom - canvasRect.top + canvas.scrollTop - 16,
+      };
+    });
 
-    const anchors: Array<{ rawY: number; canvasY: number }> = [{ rawY: 0, canvasY: 0 }];
-    for (let i = 0; i < ranges.length && i < pmChildren.length; i++) {
-      const r = ranges[i];
-      const rawY = Math.min(maxRaw, Math.max(0, topPxByLine[r.startLine] ?? 0));
-      const elRect = pmChildren[i].getBoundingClientRect();
-      const canvasY = Math.min(
-        maxCanvas,
-        Math.max(0, elRect.top - canvasRect.top + canvas.scrollTop - 16),
-      );
-      const prev = anchors[anchors.length - 1];
-      if (rawY > prev.rawY && canvasY > prev.canvasY) {
-        anchors.push({ rawY, canvasY });
-      }
-    }
-    const last = anchors[anchors.length - 1];
-    if (last.rawY < maxRaw || last.canvasY < maxCanvas) {
-      anchors.push({ rawY: maxRaw, canvasY: maxCanvas });
-    }
-    return { anchors, maxRaw, maxCanvas };
+    return computeScrollAnchors({
+      maxRaw,
+      maxCanvas,
+      ranges: blockLineRangesRef.current,
+      topPxByLine: rawLineMetricsRef.current.tops,
+      heightPxByLine: rawLineMetricsRef.current.heights,
+      blockRects,
+      defaultLineHeight: RAW_LINE_HEIGHT,
+    });
   }, []);
 
   const handleRawScroll = useCallback(() => {
@@ -2595,26 +2596,13 @@ ${body}
     if (!canvas || !info || info.maxRaw <= 0 || info.maxCanvas <= 0) return;
 
     acquireScrollLock("raw");
-    const y = ta.scrollTop;
-    if (y <= 1) {
-      canvas.scrollTop = 0;
-      return;
-    }
-    if (y >= info.maxRaw - 1) {
-      canvas.scrollTop = info.maxCanvas;
-      return;
-    }
-    const { anchors } = info;
-    for (let i = 0; i < anchors.length - 1; i++) {
-      const a = anchors[i];
-      const b = anchors[i + 1];
-      if (y >= a.rawY && y <= b.rawY) {
-        const span = b.rawY - a.rawY;
-        const t = span > 0 ? (y - a.rawY) / span : 0;
-        canvas.scrollTop = a.canvasY + t * (b.canvasY - a.canvasY);
-        return;
-      }
-    }
+    canvas.scrollTop = mapScrollPosition(
+      ta.scrollTop,
+      info.anchors,
+      "rawToCanvas",
+      info.maxRaw,
+      info.maxCanvas,
+    );
   }, [acquireScrollLock, buildScrollAnchors]);
 
   const handleCanvasScroll = useCallback(() => {
@@ -2625,30 +2613,25 @@ ${body}
     if (!ta || !canvas || !info || info.maxRaw <= 0 || info.maxCanvas <= 0) return;
 
     acquireScrollLock("canvas");
-    const y = canvas.scrollTop;
-    let nextRawY = 0;
-    if (y <= 1) {
-      nextRawY = 0;
-    } else if (y >= info.maxCanvas - 1) {
-      nextRawY = info.maxRaw;
-    } else {
-      const { anchors } = info;
-      for (let i = 0; i < anchors.length - 1; i++) {
-        const a = anchors[i];
-        const b = anchors[i + 1];
-        if (y >= a.canvasY && y <= b.canvasY) {
-          const span = b.canvasY - a.canvasY;
-          const t = span > 0 ? (y - a.canvasY) / span : 0;
-          nextRawY = a.rawY + t * (b.rawY - a.rawY);
-          break;
-        }
-      }
-    }
-    ta.scrollTop = nextRawY;
+    ta.scrollTop = mapScrollPosition(
+      canvas.scrollTop,
+      info.anchors,
+      "canvasToRaw",
+      info.maxRaw,
+      info.maxCanvas,
+    );
     if (rawGutterRef.current) {
       rawGutterRef.current.scrollTop = ta.scrollTop;
     }
   }, [acquireScrollLock, buildScrollAnchors]);
+
+  useEffect(() => {
+    if (viewMode !== "split" || !isContentReady) return;
+    const raf = window.requestAnimationFrame(() => {
+      handleCanvasScroll();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [viewMode, isContentReady, loadedKey, handleCanvasScroll]);
 
   const handleRawMarkdownChange = useCallback(
     (nextMd: string) => {
@@ -3771,7 +3754,14 @@ ${body}
                     />
                   ) : (
                     <div
-                      className={section === "QUESTIONS" ? "folium-questions-host" : undefined}
+                      className={
+                        [
+                          section === "QUESTIONS" ? "folium-questions-host" : "",
+                          viewMode === "split" ? "folium-editor--split" : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" ") || undefined
+                      }
                       data-quiz-mode={section === "QUESTIONS" && quizMode ? "true" : "false"}
                       style={{ display: isContentReady ? "block" : "none" }}
                     >
@@ -3863,7 +3853,7 @@ ${body}
                       backgroundColor: "#141414",
                       borderRight: "1px solid #202020",
                       paddingTop: 16,
-                      paddingBottom: 24,
+                      paddingBottom: viewMode === "split" ? 120 : 24,
                       textAlign: "right",
                       fontFamily: "'Cascadia Code', Consolas, 'Courier New', monospace",
                       fontSize: 12,
@@ -3898,7 +3888,7 @@ ${body}
                         visibility: "hidden",
                         pointerEvents: "none",
                         zIndex: -1,
-                        padding: "16px 18px 24px 12px",
+                        padding: viewMode === "split" ? "16px 18px 120px 12px" : "16px 18px 24px 12px",
                         fontFamily: "'Cascadia Code', Consolas, 'Courier New', monospace",
                         fontSize: 13,
                         lineHeight: `${RAW_LINE_HEIGHT}px`,
@@ -3943,7 +3933,7 @@ ${body}
                         resize: "none",
                         backgroundColor: "#141414",
                         color: "#e6e6e6",
-                        padding: "16px 18px 24px 12px",
+                        padding: viewMode === "split" ? "16px 18px 120px 12px" : "16px 18px 24px 12px",
                         fontFamily: "'Cascadia Code', Consolas, 'Courier New', monospace",
                         fontSize: 13,
                         lineHeight: `${RAW_LINE_HEIGHT}px`,

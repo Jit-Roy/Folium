@@ -1212,18 +1212,27 @@ export function tiptapJsonToMarkdownWithLineMap(doc: JSONContent): {
 
   for (let i = 0; i < nodes.length; i++) {
     const startLine = allLines.length;
-    const blockLines = serializeBlocks([nodes[i]], 0);
+    const rawBlockLines = serializeBlocks([nodes[i]], 0);
     if (nodes[i]?.type === "qaCard") {
       const nextNode = nodes[i + 1];
       if (nextNode && nextNode.type !== "qaCard") {
-        while (blockLines.length > 0 && blockLines[blockLines.length - 1] === "") {
-          blockLines.pop();
+        while (rawBlockLines.length > 0 && rawBlockLines[rawBlockLines.length - 1] === "") {
+          rawBlockLines.pop();
         }
-        blockLines.push("<!-- /qa -->", "");
+        rawBlockLines.push("<!-- /qa -->", "");
       }
     }
-    allLines.push(...blockLines);
-    const endLine = Math.max(startLine, allLines.length - 1);
+    // Flatten any embedded newlines (e.g. multi-line codeBlock, mathBlock, hardBreak)
+    // so line indices match `markdown.split("\n")` 1-to-1.
+    const flatBlockLines = rawBlockLines.flatMap((entry) => entry.split("\n"));
+    allLines.push(...flatBlockLines);
+
+    // Measure endLine at the last non-trailing-blank line of this block
+    let lastContentOffset = flatBlockLines.length - 1;
+    while (lastContentOffset > 0 && flatBlockLines[lastContentOffset] === "") {
+      lastContentOffset -= 1;
+    }
+    const endLine = startLine + Math.max(0, lastContentOffset);
     blockLineRanges.push({ blockIndex: i, startLine, endLine });
   }
 
