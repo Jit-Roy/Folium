@@ -32,7 +32,6 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
   useEffect(() => {
     const win = getCurrentWindow();
     let unlisten: (() => void) | null = null;
-    let rafId: number | null = null;
     let trailingTimer: number | null = null;
 
     const syncMaxState = () => {
@@ -45,14 +44,8 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
     syncMaxState();
     win
       .onResized(() => {
-        if (rafId === null) {
-          rafId = window.requestAnimationFrame(() => {
-            rafId = null;
-            syncMaxState();
-          });
-        }
         if (trailingTimer !== null) window.clearTimeout(trailingTimer);
-        trailingTimer = window.setTimeout(syncMaxState, 90);
+        trailingTimer = window.setTimeout(syncMaxState, 160);
       })
       .then((fn) => {
         unlisten = fn;
@@ -60,7 +53,6 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
       .catch(() => {});
 
     return () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (trailingTimer !== null) window.clearTimeout(trailingTimer);
       if (unlisten) unlisten();
     };
@@ -110,6 +102,7 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
         justifyContent: "space-between",
         userSelect: "none",
         WebkitUserSelect: "none",
+        contain: "layout style",
         zIndex: 140,
       }}
     >

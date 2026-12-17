@@ -589,6 +589,7 @@ export const NoteEditorView: React.FC<Props> = ({
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const rawTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const rawHighlightRef = useRef<HTMLDivElement | null>(null);
+  const rawHighlightInnerRef = useRef<HTMLDivElement | null>(null);
   const rawGutterRef = useRef<HTMLDivElement | null>(null);
   const rawMirrorRef = useRef<HTMLDivElement | null>(null);
   const canvasScrollRef = useRef<HTMLDivElement | null>(null);
@@ -693,13 +694,52 @@ export const NoteEditorView: React.FC<Props> = ({
   useEffect(() => {
     const ta = rawTextareaRef.current;
     if (!ta) return;
-    const updateWidth = () => {
-      if (ta.clientWidth > 40) setRawAreaWidth(ta.clientWidth);
+    let rafId = 0;
+    let settleTimer: number | null = null;
+    let lastW = ta.clientWidth;
+
+    const applyDirectWidth = (w: number) => {
+      if (w <= 40) return;
+      if (rawMirrorRef.current) {
+        rawMirrorRef.current.style.width = `${w}px`;
+      }
+      if (rawHighlightInnerRef.current) {
+        rawHighlightInnerRef.current.style.minWidth = `${w}px`;
+        if (rawHighlightInnerRef.current.dataset.wrap === "true") {
+          rawHighlightInnerRef.current.style.width = `${w}px`;
+        }
+      }
     };
-    updateWidth();
-    const obs = new ResizeObserver(updateWidth);
+
+    if (lastW > 40) {
+      applyDirectWidth(lastW);
+      setRawAreaWidth((prev) => (prev === lastW ? prev : lastW));
+    }
+
+    const obs = new ResizeObserver(() => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const w = ta.clientWidth;
+        if (w <= 40 || w === lastW) return;
+        lastW = w;
+        applyDirectWidth(w);
+      });
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        settleTimer = null;
+        const w = ta.clientWidth;
+        if (w > 40) {
+          setRawAreaWidth((prev) => (prev === w ? prev : w));
+        }
+      }, 120);
+    });
     obs.observe(ta);
-    return () => obs.disconnect();
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      obs.disconnect();
+    };
   }, [viewMode, splitRatio]);
 
   useEffect(() => {
@@ -3944,6 +3984,8 @@ ${body}
                       className="folium-raw-highlight"
                     >
                       <div
+                        ref={rawHighlightInnerRef}
+                        data-wrap={rawWordWrap ? "true" : "false"}
                         style={{
                           width: rawWordWrap ? rawAreaWidth : "max-content",
                           minWidth: rawAreaWidth,

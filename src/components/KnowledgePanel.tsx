@@ -225,6 +225,7 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
   const navigatedTabsRef = useRef<Set<string>>(new Set());
   const activeBrowserTabIdRef = useRef(activeBrowserTab.id);
   activeBrowserTabIdRef.current = activeBrowserTab.id;
+  const lastBoundKeyRef = useRef<string>("");
 
   const persistTabs = useCallback(
     (tabs: BrowserTab[], nextActiveId: string) => {
@@ -244,12 +245,19 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
       const tab = browserTabs.find((t) => t.id === activeBrowserTabId) ?? browserTabs[0];
       const shouldShow =
         visible && !suspendWebview && activeTab === "REFERENCE" && Boolean(tab?.url);
-      const rect = browserSlotRef.current?.getBoundingClientRect();
+      const rect = shouldShow ? browserSlotRef.current?.getBoundingClientRect() : null;
 
       if (!shouldShow || !rect || rect.width <= 50 || rect.height <= 50 || !tab?.url) {
-        api.refBrowserBounds(null, 0, 0, 0, 0, false).catch(() => {});
+        if (lastBoundKeyRef.current !== "hidden") {
+          lastBoundKeyRef.current = "hidden";
+          api.refBrowserBounds(null, 0, 0, 0, 0, false).catch(() => {});
+        }
         return;
       }
+
+      const key = `${tab.id}|${tab.url}|${Math.round(rect.left)}|${Math.round(rect.top)}|${Math.round(rect.width)}|${Math.round(rect.height)}`;
+      if (lastBoundKeyRef.current === key) return;
+      lastBoundKeyRef.current = key;
 
       if (!navigatedTabsRef.current.has(tab.id)) {
         navigatedTabsRef.current.add(tab.id);
@@ -264,6 +272,10 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
     };
 
     syncBounds();
+    if (!visible || suspendWebview || activeTab !== "REFERENCE" || !activeBrowserTab?.url) {
+      return;
+    }
+
     let rafId = 0;
     const scheduleSync = () => {
       if (rafId) return;
@@ -280,7 +292,7 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
       obs.disconnect();
       window.removeEventListener("resize", scheduleSync);
     };
-  }, [visible, suspendWebview, maximized, activeTab, activeBrowserTabId, browserTabs]);
+  }, [visible, suspendWebview, maximized, activeTab, activeBrowserTabId, activeBrowserTab?.url, browserTabs]);
 
   // Safety net: ensure all native WebView2 child views hide if KnowledgePanel ever unmounts
   useEffect(() => {
