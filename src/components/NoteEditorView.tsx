@@ -82,6 +82,7 @@ import {
   type BlockLineRange,
 } from "../lib/markdown";
 import { computeScrollAnchors, mapScrollPosition } from "../lib/scrollSync";
+import { tokenizeMarkdownLines } from "../lib/markdownHighlight";
 import type {
   CopyMode,
   ModuleSectionType,
@@ -586,6 +587,7 @@ export const NoteEditorView: React.FC<Props> = ({
   const columnMenuRef = useRef<HTMLDivElement | null>(null);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const rawTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const rawHighlightRef = useRef<HTMLDivElement | null>(null);
   const rawGutterRef = useRef<HTMLDivElement | null>(null);
   const rawMirrorRef = useRef<HTMLDivElement | null>(null);
   const canvasScrollRef = useRef<HTMLDivElement | null>(null);
@@ -2517,6 +2519,10 @@ ${body}
     return isContentReady ? rawMarkdown : "";
   }, [isReadOnlyModuleSubtopics, activeTopic, topicsById, isContentReady, rawMarkdown]);
   const rawLines = useMemo(() => displayedRawMarkdown.split("\n"), [displayedRawMarkdown]);
+  const highlightedLines = useMemo(
+    () => (viewMode === "canvas" ? [] : tokenizeMarkdownLines(displayedRawMarkdown)),
+    [displayedRawMarkdown, viewMode],
+  );
 
   useLayoutEffect(() => {
     const mirror = rawMirrorRef.current;
@@ -2587,6 +2593,10 @@ ${body}
   const handleRawScroll = useCallback(() => {
     const ta = rawTextareaRef.current;
     if (!ta) return;
+    if (rawHighlightRef.current) {
+      rawHighlightRef.current.scrollTop = ta.scrollTop;
+      rawHighlightRef.current.scrollLeft = ta.scrollLeft;
+    }
     if (rawGutterRef.current) {
       rawGutterRef.current.scrollTop = ta.scrollTop;
     }
@@ -2620,10 +2630,26 @@ ${body}
       info.maxRaw,
       info.maxCanvas,
     );
+    if (rawHighlightRef.current) {
+      rawHighlightRef.current.scrollTop = ta.scrollTop;
+      rawHighlightRef.current.scrollLeft = ta.scrollLeft;
+    }
     if (rawGutterRef.current) {
       rawGutterRef.current.scrollTop = ta.scrollTop;
     }
   }, [acquireScrollLock, buildScrollAnchors]);
+
+  useLayoutEffect(() => {
+    const ta = rawTextareaRef.current;
+    if (!ta || viewMode === "canvas") return;
+    if (rawHighlightRef.current) {
+      rawHighlightRef.current.scrollTop = ta.scrollTop;
+      rawHighlightRef.current.scrollLeft = ta.scrollLeft;
+    }
+    if (rawGutterRef.current) {
+      rawGutterRef.current.scrollTop = ta.scrollTop;
+    }
+  }, [viewMode, isContentReady, loadedKey, displayedRawMarkdown]);
 
   useEffect(() => {
     if (viewMode !== "split" || !isContentReady) return;
@@ -3876,7 +3902,7 @@ ${body}
                     ))}
                   </div>
 
-                  <div style={{ flex: 1, minWidth: 0, height: "100%", position: "relative", overflow: "hidden" }}>
+                  <div style={{ flex: 1, minWidth: 0, height: "100%", position: "relative", overflow: "hidden", backgroundColor: "#141414" }}>
                     <div
                       ref={rawMirrorRef}
                       aria-hidden="true"
@@ -3891,7 +3917,10 @@ ${body}
                         padding: viewMode === "split" ? "16px 18px 120px 12px" : "16px 18px 24px 12px",
                         fontFamily: "'Cascadia Code', Consolas, 'Courier New', monospace",
                         fontSize: 13,
+                        fontWeight: 400,
                         lineHeight: `${RAW_LINE_HEIGHT}px`,
+                        fontVariantLigatures: "none",
+                        tabSize: 2,
                         whiteSpace: "pre-wrap",
                         overflowWrap: "break-word",
                         boxSizing: "border-box",
@@ -3902,8 +3931,52 @@ ${body}
                       ))}
                     </div>
 
+                    <div
+                      ref={rawHighlightRef}
+                      aria-hidden="true"
+                      className="folium-raw-highlight"
+                    >
+                      <div
+                        style={{
+                          width: rawAreaWidth,
+                          padding: viewMode === "split" ? "16px 18px 120px 12px" : "16px 18px 24px 12px",
+                          fontFamily: "'Cascadia Code', Consolas, 'Courier New', monospace",
+                          fontSize: 13,
+                          fontWeight: 400,
+                          lineHeight: `${RAW_LINE_HEIGHT}px`,
+                          fontVariantLigatures: "none",
+                          tabSize: 2,
+                          whiteSpace: "pre-wrap",
+                          overflowWrap: "break-word",
+                          boxSizing: "border-box",
+                        }}
+                      >
+                        {highlightedLines.map((line, idx) => (
+                          <div
+                            key={idx}
+                            className={
+                              line.blockKind === "fence"
+                                ? "folium-raw-line--fence"
+                                : line.blockKind === "math"
+                                  ? "folium-raw-line--math"
+                                  : undefined
+                            }
+                          >
+                            {line.spans.length === 0
+                              ? "\u200b"
+                              : line.spans.map((span, sIdx) => (
+                                  <span key={sIdx} className={`folium-md-${span.role}`}>
+                                    {span.text}
+                                  </span>
+                                ))}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
                     <textarea
                       ref={rawTextareaRef}
+                      className="folium-raw-textarea"
                       value={displayedRawMarkdown}
                       readOnly={isLocked || isReadOnlyModuleSubtopics}
                       spellCheck={false}
@@ -3926,17 +3999,20 @@ ${body}
                       }}
                       placeholder="Write Markdown & LaTeX ($...$ / $$...$$)..."
                       style={{
+                        position: "relative",
+                        zIndex: 1,
                         width: "100%",
                         height: "100%",
                         border: "none",
                         outline: "none",
                         resize: "none",
-                        backgroundColor: "#141414",
-                        color: "#e6e6e6",
                         padding: viewMode === "split" ? "16px 18px 120px 12px" : "16px 18px 24px 12px",
                         fontFamily: "'Cascadia Code', Consolas, 'Courier New', monospace",
                         fontSize: 13,
+                        fontWeight: 400,
                         lineHeight: `${RAW_LINE_HEIGHT}px`,
+                        fontVariantLigatures: "none",
+                        tabSize: 2,
                         whiteSpace: "pre-wrap",
                         overflowWrap: "break-word",
                         overflowY: "auto",

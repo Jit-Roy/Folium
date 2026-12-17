@@ -1438,3 +1438,162 @@ pub fn migrate_legacy_and_recover_vaults(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{init_connection, new_uuid, resolve_appdata_paths};
+
+    fn make_temp_env() -> (PathBuf, Connection, PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("folium_vault_test_{}", new_uuid()));
+        let (db_path, uploads_dir, vault_dir) = resolve_appdata_paths(&root);
+        let conn = init_connection(&db_path).expect("init temp db");
+        (root, conn, vault_dir, uploads_dir)
+    }
+
+    #[test]
+    fn sha256_and_base64_decode() {
+        let payload = b"Folium-Vault-Asset-123";
+        let decoded = decode_base64("Rm9saXVtLVZhdWx0LUFzc2V0LTEyMw==").expect("decode base64");
+        assert_eq!(decoded, payload);
+        assert_eq!(sha256_hex(payload).len(), 64);
+        assert_eq!(sha256_hex(payload), sha256_hex(payload));
+        assert!(decode_base64("not_valid!").is_err());
+    }
+
+    #[test]
+    fn remote_image_urls_stay_remote_while_local_assets_deduplicate() {
+        let (root, _conn, _vault_dir, uploads_dir) = make_temp_env();
+        let t_dir = topic_uploads_dir(&uploads_dir, "topic-u1");
+        std::fs::create_dir_all(&t_dir).unwrap();
+
+        let png_bytes = decode_base64(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        )
+        .unwrap();
+        let saved_a = store_dedup_image_bytes(&t_dir, &png_bytes, "png").unwrap();
+        let saved_b = store_dedup_image_bytes(&t_dir, &png_bytes, "png").unwrap();
+        assert_eq!(saved_a, saved_b, "identical image bytes must deduplicate to the same file path");
+
+        let remote = "https://images.openai.com/static-rsc-4/example?purpose=inline";
+        let html = format!(
+            "<p><img data-local-path=\"{0}\" alt=\"a\" /><img data-local-path=\"{0}\" alt=\"b\" /><img src=\"{1}\" alt=\"remote\" /></p>",
+            saved_a.to_string_lossy(),
+            remote
+        );
+
+        let (portable, assets) = dehydrate_html_and_collect_assets(&html, &t_dir, &uploads_dir);
+        assert_eq!(assets.len(), 1, "identical local assets must deduplicate to 1 asset entry");
+        assert!(portable.contains("data-folium-asset=\""), "local path must dehydrate to data-folium-asset");
+        assert!(portable.contains(remote), "remote URL must stay untouched");
+
+        let hydrated = hydrate_html_from_topic_dir(&portable, &t_dir);
+        assert!(hydrated.contains(remote), "remote URL must stay remote after hydrate");
+        assert!(hydrated.contains("data-local-path="), "local asset should re-hydrate data-local-path");
+        assert!(hydrated.contains("folium-asset://"), "hydrated runtime HTML should expose folium-asset src");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recursive_module_export_and_import_preserves_hierarchy_sections_and_assets() {
+        let (src_root, src_conn, src_vault, src_uploads) = make_temp_env();
+        let (dst_root, dst_conn, dst_vault, dst_uploads) = make_temp_env();
+
+        src_conn
+            .execute(
+                "INSERT INTO topics (id, name, uuid, is_module, order_index) VALUES (1, 'RootMod', 'u-root', 1, 0)",
+                [],
+            )
+            .unwrap();
+        src_conn
+            .execute(
+                "INSERT INTO topics (id, name, uuid, is_module, order_index) VALUES (2, 'ChildMod', 'u-child', 1, 0)",
+                [],
+            )
+            .unwrap();
+        src_conn
+            .execute(
+                "INSERT INTO topics (id, name, uuid, is_module, order_index) VALUES (3, 'LeafNote', 'u-leaf', 0, 0)",
+                [],
+            )
+            .unwrap();
+        src_conn
+            .execute(
+                "INSERT INTO topics (id, name, uuid, is_module, order_index) VALUES (4, 'RootNote', 'u-rnote', 0, 1)",
+                [],
+            )
+            .unwrap();
+        src_conn
+            .execute(
+                "INSERT INTO topic_hierarchy (parent_id, child_id) VALUES (1, 2), (2, 3), (1, 4)",
+                [],
+            )
+            .unwrap();
+
+        let png_bytes = decode_base64(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        )
+        .unwrap();
+        let leaf_tdir = topic_uploads_dir(&src_uploads, "u-leaf");
+        let saved_img = store_dedup_image_bytes(&leaf_tdir, &png_bytes, "png").unwrap();
+        let leaf_html = format!(
+            "<p>Deep study note</p><img data-local-path=\"{}\" />",
+            saved_img.to_string_lossy()
+        );
+        write_draft_section(&src_conn, &src_uploads, 3, "NOTES", &leaf_html).unwrap();
+        write_draft_section(&src_conn, &src_uploads, 3, "QUESTIONS", "<p>Q1?</p>").unwrap();
+        write_draft_section(&src_conn, &src_uploads, 1, "NOTES", "<p>Root overview</p>").unwrap();
+
+        src_conn
+            .execute(
+                "INSERT INTO notes (topic_id, section_type, content) VALUES (3, 'NOTES', ?1), (3, 'QUESTIONS', '<p>Q1?</p>'), (1, 'NOTES', '<p>Root overview</p>')",
+                [&leaf_html],
+            )
+            .unwrap();
+
+        let bundle_path = src_root.join("RootMod.folium");
+        pack_module_to_path(&src_conn, &src_vault, &src_uploads, 1, &bundle_path)
+            .expect("pack recursive module bundle");
+        assert!(bundle_path.exists());
+
+        let (imp_root_id, imp_root_name, imp_mod_ids) =
+            import_folium_package_file(&dst_conn, &dst_vault, &dst_uploads, &bundle_path, None)
+                .expect("import recursive module bundle");
+        assert_eq!(imp_root_name, "RootMod");
+        assert_eq!(imp_mod_ids.len(), 2, "both RootMod and ChildMod should be imported as modules");
+
+        let total_topics: i64 = dst_conn
+            .query_row("SELECT COUNT(*) FROM topics WHERE is_deleted = 0", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total_topics, 4);
+
+        let imp_leaf_id: i64 = dst_conn
+            .query_row("SELECT id FROM topics WHERE name = 'LeafNote' AND is_module = 0", [], |r| r.get(0))
+            .unwrap();
+        let loaded_leaf = load_section_from_vault_or_cache(
+            &dst_conn,
+            &dst_vault,
+            &dst_uploads,
+            imp_leaf_id,
+            "NOTES",
+        )
+        .unwrap();
+        assert!(loaded_leaf.contains("Deep study note"), "leaf note content must survive export/import");
+        assert!(loaded_leaf.contains("data-local-path="), "imported asset must re-hydrate locally");
+        assert!(loaded_leaf.contains("folium-asset://"), "imported asset must use folium-asset URL");
+
+        let loaded_root_ov = load_section_from_vault_or_cache(
+            &dst_conn,
+            &dst_vault,
+            &dst_uploads,
+            imp_root_id,
+            "NOTES",
+        )
+        .unwrap();
+        assert!(loaded_root_ov.contains("Root overview"));
+
+        let _ = std::fs::remove_dir_all(&src_root);
+        let _ = std::fs::remove_dir_all(&dst_root);
+    }
+}

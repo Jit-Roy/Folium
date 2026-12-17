@@ -1,10 +1,11 @@
 import { spawn, execSync } from "node:child_process";
+import { REPO_ROOT, resolveFoliumExe } from "./_cdp_helper.mjs";
 
 try { execSync("taskkill /IM folium.exe /F", { stdio: "ignore" }); } catch {}
 
 const env = { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9245" };
-const proc = spawn("d:\\Personal Projects\\New folder\\Folium\\src-tauri\\target\\debug\\folium.exe", [], {
-  cwd: "d:\\Personal Projects\\New folder\\Folium",
+const proc = spawn(resolveFoliumExe({ preferDebug: true }), [], {
+  cwd: REPO_ROOT,
   env,
   stdio: "pipe",
 });

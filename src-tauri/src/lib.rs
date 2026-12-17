@@ -45,10 +45,14 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
-            let appdata_dir = app
-                .path()
-                .app_local_data_dir()
-                .expect("Failed to resolve AppData Local directory");
+            let appdata_dir = std::env::var_os("FOLIUM_DATA_DIR")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    app.path()
+                        .app_local_data_dir()
+                        .expect("Failed to resolve AppData Local directory")
+                });
             let (db_path, uploads_dir, vault_dir) = resolve_appdata_paths(&appdata_dir);
             let conn = init_connection(&db_path).expect("Failed to initialize SQLite database");
             let _ = vault::migrate_legacy_and_recover_vaults(&conn, &vault_dir, &uploads_dir);

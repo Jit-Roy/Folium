@@ -1211,3 +1211,122 @@ body,
   border-color: #b48ead;
   color: #ffffff;
 }
+
+/* Raw / Split Markdown Syntax Highlight Overlay (Folium Monochrome + Mauve Palette) */
+.folium-raw-textarea {
+  background-color: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: #e2bfff;
+  font-variant-ligatures: none;
+  tab-size: 2;
+}
+
+.folium-raw-textarea::placeholder {
+  color: #5a5462;
+  -webkit-text-fill-color: #5a5462;
+}
+
+.folium-raw-textarea::selection {
+  background-color: rgba(180, 142, 173, 0.34);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.folium-raw-highlight {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background-color: #141414;
+  font-variant-ligatures: none;
+  tab-size: 2;
+  user-select: none;
+  z-index: 0;
+}
+
+.folium-raw-line--fence {
+  background-color: rgba(180, 142, 173, 0.055);
+}
+
+.folium-raw-line--math {
+  background-color: rgba(142, 192, 184, 0.05);
+}
+
+.folium-md-plain {
+  color: #e4e2e7;
+}
+
+.folium-md-heading {
+  color: #e2bfff;
+}
+
+.folium-md-heading-marker {
+  color: #8c6b9c;
+}
+
+.folium-md-bold {
+  color: #ffffff;
+}
+
+.folium-md-italic {
+  color: #d8c2de;
+}
+
+.folium-md-code {
+  color: #e2c792;
+  background-color: rgba(226, 199, 146, 0.09);
+  border-radius: 3px;
+}
+
+.folium-md-code-block {
+  color: #cbd5e1;
+}
+
+.folium-md-fence {
+  color: #8c6b9c;
+}
+
+.folium-md-math {
+  color: #8ec0b8;
+}
+
+.folium-md-math-delim {
+  color: #8c6b9c;
+}
+
+.folium-md-list-marker {
+  color: #b48ead;
+}
+
+.folium-md-quote-marker {
+  color: #b48ead;
+}
+
+.folium-md-quote-text {
+  color: #a9a2b0;
+}
+
+.folium-md-link-text {
+  color: #b48ead;
+}
+
+.folium-md-link-url {
+  color: #88c0d0;
+}
+
+.folium-md-table-sep {
+  color: #7a7482;
+}
+
+.folium-md-hr {
+  color: #6f5a7a;
+}
+
+.folium-md-comment {
+  color: #6e6875;
+}
+
+.folium-md-punct {
+  color: #7b6885;
+}
