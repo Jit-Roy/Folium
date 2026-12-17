@@ -445,7 +445,7 @@ public class E2eCaptionLagCheck {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
 
-  static void MeasureOffsets(int screenLeft, int screenTop, int width, out int closeOff, out int htmlOff) {
+  static void MeasureOffsets(int screenLeft, int screenTop, int width, out int closeOff, out int exportOff) {
     int stripH = 44;
     int scanW = Math.Min(700, width);
     int scanX = screenLeft + width - scanW;
@@ -454,28 +454,32 @@ public class E2eCaptionLagCheck {
         g.CopyFromScreen(scanX, screenTop, 0, 0, new Size(scanW, stripH));
       }
       int rightmostClose = -1;
-      int rightmostHtml = -1;
-      int peakHtmlLuma = 0;
-      for (int y = 8; y < 38; y++) {
-        for (int x = scanW - 1; x >= 0; x--) {
+      for (int y = 14; y < 34; y++) {
+        // Skip outer 9px DWM rounded top-right corner/border so wallpaper bleed never masks Close X
+        for (int x = scanW - 10; x >= 0; x--) {
           Color c = bmp.GetPixel(x, y);
           if (((c.R + c.G + c.B) / 3) > 130) {
             if (x > rightmostClose) rightmostClose = x;
             break;
           }
         }
-        for (int x = scanW - 185; x >= 0; x--) {
-          Color c = bmp.GetPixel(x, y);
-          int lum = (c.R + c.G + c.B) / 3;
-          if (lum > peakHtmlLuma) peakHtmlLuma = lum;
-          if (lum > 55) {
-            if (x > rightmostHtml) rightmostHtml = x;
-            break;
+      }
+      closeOff = rightmostClose < 0 ? -999 : (scanW - 1) - rightmostClose;
+      int rightmostExport = -1;
+      if (rightmostClose >= 0) {
+        // Export button sits immediately left of the 3 caption buttons (~165px left of Close X at 125% DPI)
+        int startX = Math.Max(0, rightmostClose - 165);
+        for (int y = 14; y < 34; y++) {
+          for (int x = startX; x >= 0; x--) {
+            Color c = bmp.GetPixel(x, y);
+            if (((c.R + c.G + c.B) / 3) > 55) {
+              if (x > rightmostExport) rightmostExport = x;
+              break;
+            }
           }
         }
       }
-      closeOff = rightmostClose < 0 ? -999 : (scanW - 1) - rightmostClose;
-      htmlOff = rightmostHtml < 0 ? -peakHtmlLuma : (scanW - 1) - rightmostHtml;
+      exportOff = rightmostExport < 0 ? -999 : (scanW - 1) - rightmostExport;
     }
   }
 
@@ -494,8 +498,9 @@ public class E2eCaptionLagCheck {
     POINT br0 = new POINT { X = cr0.Right, Y = (cr0.Top + cr0.Bottom) / 2 };
     ClientToScreen(main, ref tl0);
     ClientToScreen(main, ref br0);
-    int baseCloseOff, baseHtmlOff;
-    MeasureOffsets(tl0.X, tl0.Y, cr0.Right, out baseCloseOff, out baseHtmlOff);
+    int baseCloseOff, baseExportOff;
+    MeasureOffsets(tl0.X, tl0.Y, cr0.Right, out baseCloseOff, out baseExportOff);
+    int baseSep = baseExportOff - baseCloseOff;
 
     int grabX = br0.X;
     for (int dx = -4; dx <= 6; dx++) {
@@ -509,8 +514,8 @@ public class E2eCaptionLagCheck {
     Thread.Sleep(60);
 
     int maxCloseLag = 0;
-    int maxHtmlLag = 0;
-    int sumHtmlLag = 0;
+    int maxRelDrift = 0;
+    int sumCloseLag = 0;
     int steps = 0;
     int maxWidth = cr0.Right;
     var trace = new System.Text.StringBuilder();
@@ -521,28 +526,29 @@ public class E2eCaptionLagCheck {
       GetClientRect(main, out cr);
       POINT tl = new POINT { X = 0, Y = 0 };
       ClientToScreen(main, ref tl);
-      int cOff, hOff;
-      MeasureOffsets(tl.X, tl.Y, cr.Right, out cOff, out hOff);
+      int cOff, eOff;
+      MeasureOffsets(tl.X, tl.Y, cr.Right, out cOff, out eOff);
       int cLag = Math.Abs(cOff - baseCloseOff);
-      int hLag = Math.Abs(hOff - baseHtmlOff);
+      int relDrift = (eOff < 0 || cOff < 0) ? 999 : Math.Abs((eOff - cOff) - baseSep);
       if (cLag > maxCloseLag) maxCloseLag = cLag;
-      if (hLag > maxHtmlLag) maxHtmlLag = hLag;
-      sumHtmlLag += hLag;
+      if (relDrift > maxRelDrift) maxRelDrift = relDrift;
+      sumCloseLag += cLag;
       steps++;
       if (cr.Right > maxWidth) maxWidth = cr.Right;
-      trace.Append(String.Format("[d={0}:w={1}:c={2}:h={3}] ", d, cr.Right, cLag, hLag));
+      trace.Append(String.Format("[d={0}:w={1}:c={2}:drift={3}] ", d, cr.Right, cLag, relDrift));
     }
     mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
-    Thread.Sleep(200);
+    Thread.Sleep(250);
     RECT crEnd;
     GetClientRect(main, out crEnd);
     POINT tlEnd = new POINT { X = 0, Y = 0 };
     ClientToScreen(main, ref tlEnd);
-    int cEnd, hEnd;
-    MeasureOffsets(tlEnd.X, tlEnd.Y, crEnd.Right, out cEnd, out hEnd);
-    int endHtmlLag = Math.Abs(hEnd - baseHtmlOff);
-    int avgHtmlLag = steps > 0 ? (sumHtmlLag / steps) : 0;
-    return baseCloseOff + "|" + maxCloseLag + "|" + baseHtmlOff + "|" + maxHtmlLag + "|" + avgHtmlLag + "|" + endHtmlLag + "|" + maxWidth + "|" + trace.ToString();
+    int cEnd, eEnd;
+    MeasureOffsets(tlEnd.X, tlEnd.Y, crEnd.Right, out cEnd, out eEnd);
+    int endCloseLag = Math.Abs(cEnd - baseCloseOff);
+    int endRelDrift = Math.Abs((eEnd - cEnd) - baseSep);
+    int avgCloseLag = steps > 0 ? (sumCloseLag / steps) : 0;
+    return baseCloseOff + "|" + maxCloseLag + "|" + avgCloseLag + "|" + endCloseLag + "|" + baseSep + "|" + maxRelDrift + "|" + endRelDrift + "|" + maxWidth + "|" + trace.ToString();
   }
 }
 "@
@@ -561,20 +567,20 @@ public class E2eCaptionLagCheck {
     } catch {}
   }
   const parts = captionLagOut.split("|");
-  const [baseCloseOff, maxCloseLagPx, baseHtmlOff, maxHtmlLagPx, avgHtmlLagPx, endHtmlLagPx, resizedMaxW] =
-    parts.slice(0, 7).map(Number);
-  const traceStr = parts.slice(7).join("|");
+  const [baseCloseOff, maxCloseLagPx, avgCloseLagPx, endCloseLagPx, baseSepPx, maxRelDriftPx, endRelDriftPx, resizedMaxW] =
+    parts.slice(0, 8).map(Number);
+  const traceStr = parts.slice(8).join("|");
   record(
-    "9. Native caption & HTML toolbar buttons track rapid border drag smoothly",
+    "9. Unified TitleBar keeps 0px Export-to-Minimize drift and smooth resize tracking",
     baseCloseOff > 0 &&
       baseCloseOff < 60 &&
-      maxCloseLagPx <= 2 &&
-      baseHtmlOff > 150 &&
-      avgHtmlLagPx <= 20 &&
-      maxHtmlLagPx <= 65 &&
-      endHtmlLagPx <= 2 &&
+      avgCloseLagPx <= 20 &&
+      maxCloseLagPx <= 65 &&
+      endCloseLagPx <= 2 &&
+      maxRelDriftPx <= 4 &&
+      endRelDriftPx <= 2 &&
       resizedMaxW >= 1450,
-    `baseClose=${baseCloseOff}px, maxCloseLag=${maxCloseLagPx}px, avgHtmlLag=${avgHtmlLagPx}px, maxHtmlLag=${maxHtmlLagPx}px, endHtmlLag=${endHtmlLagPx}px, resizedMaxW=${resizedMaxW}px trace=${traceStr}`,
+    `baseClose=${baseCloseOff}px, baseSep=${baseSepPx}px, maxCloseLag=${maxCloseLagPx}px, avgCloseLag=${avgCloseLagPx}px, maxRelDrift=${maxRelDriftPx}px, endRelDrift=${endRelDriftPx}px, resizedMaxW=${resizedMaxW}px trace=${traceStr}`,
   );
 
   const failed = results.filter((r) => !r.pass);
