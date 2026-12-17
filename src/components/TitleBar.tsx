@@ -104,7 +104,8 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
         justifyContent: "space-between",
         userSelect: "none",
         WebkitUserSelect: "none",
-        contain: "layout style",
+        contain: "layout style paint",
+        transform: "translateZ(0)",
         zIndex: 140,
       }}
     >

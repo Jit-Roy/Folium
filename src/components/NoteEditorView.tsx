@@ -732,7 +732,7 @@ export const NoteEditorView: React.FC<Props> = ({
         if (w > 40) {
           setRawAreaWidth((prev) => (prev === w ? prev : w));
         }
-      }, 120);
+      }, 300);
     });
     obs.observe(ta);
     return () => {
@@ -2768,7 +2768,7 @@ ${body}
 
   return (
     <div
-      style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", backgroundColor: "#121212" }}
+      style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", backgroundColor: "#121212", contain: "layout style" }}
     >
       {/* Breadcrumb Bar (matching EditorTabs top bar) */}
       <div
@@ -3800,6 +3800,7 @@ ${body}
                   minHeight: 0,
                   overflowY: "auto",
                   overflowX: "hidden",
+                  contain: "strict",
                   padding: viewMode === "split" ? "12px 24px 24px 28px" : "12px 36px 24px 36px",
                 }}
               >

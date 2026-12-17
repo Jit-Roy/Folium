@@ -423,7 +423,7 @@ try {
     JSON.stringify({ ...overflowBeforeAltZ, unwrappedSpace, rewrappedSpace }),
   );
 
-  // 9. Rapid Win32 border drag keeps Minimize/Maximize/Close caption buttons locked at 0px lag from window right edge
+  // 9. Rapid Win32 border drag keeps BOTH native caption buttons AND WebView2 HTML toolbar buttons locked to window right edge
   const psResizeCheck = `
 Add-Type -ReferencedAssemblies @("System.Drawing") -TypeDefinition @"
 using System;
@@ -439,29 +439,43 @@ public class E2eCaptionLagCheck {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
 
-  static int MeasureCloseOffset(int screenLeft, int screenTop, int width) {
+  static void MeasureOffsets(int screenLeft, int screenTop, int width, out int closeOff, out int htmlOff) {
     int stripH = 44;
-    int scanW = Math.Min(160, width);
+    int scanW = Math.Min(700, width);
     int scanX = screenLeft + width - scanW;
     using (Bitmap bmp = new Bitmap(scanW, stripH)) {
       using (Graphics g = Graphics.FromImage(bmp)) {
         g.CopyFromScreen(scanX, screenTop, 0, 0, new Size(scanW, stripH));
       }
-      int rightmost = -1;
+      int rightmostClose = -1;
+      int rightmostHtml = -1;
+      int peakHtmlLuma = 0;
       for (int y = 8; y < 38; y++) {
         for (int x = scanW - 1; x >= 0; x--) {
           Color c = bmp.GetPixel(x, y);
           if (((c.R + c.G + c.B) / 3) > 130) {
-            if (x > rightmost) rightmost = x;
+            if (x > rightmostClose) rightmostClose = x;
+            break;
+          }
+        }
+        for (int x = scanW - 185; x >= 0; x--) {
+          Color c = bmp.GetPixel(x, y);
+          int lum = (c.R + c.G + c.B) / 3;
+          if (lum > peakHtmlLuma) peakHtmlLuma = lum;
+          if (lum > 55) {
+            if (x > rightmostHtml) rightmostHtml = x;
             break;
           }
         }
       }
-      return rightmost < 0 ? -999 : (scanW - 1) - rightmost;
+      closeOff = rightmostClose < 0 ? -999 : (scanW - 1) - rightmostClose;
+      htmlOff = rightmostHtml < 0 ? -peakHtmlLuma : (scanW - 1) - rightmostHtml;
     }
   }
 
@@ -469,9 +483,10 @@ public class E2eCaptionLagCheck {
     SetProcessDPIAware();
     var p = System.Diagnostics.Process.GetProcessById(pid);
     IntPtr main = p.MainWindowHandle;
+    BringWindowToTop(main);
     SetForegroundWindow(main);
     SetWindowPos(main, IntPtr.Zero, 60, 60, 1220, 820, 0x0040);
-    Thread.Sleep(300);
+    Thread.Sleep(450);
 
     RECT cr0;
     GetClientRect(main, out cr0);
@@ -479,30 +494,55 @@ public class E2eCaptionLagCheck {
     POINT br0 = new POINT { X = cr0.Right, Y = (cr0.Top + cr0.Bottom) / 2 };
     ClientToScreen(main, ref tl0);
     ClientToScreen(main, ref br0);
-    int baseOff = MeasureCloseOffset(tl0.X, tl0.Y, cr0.Right);
+    int baseCloseOff, baseHtmlOff;
+    MeasureOffsets(tl0.X, tl0.Y, cr0.Right, out baseCloseOff, out baseHtmlOff);
 
-    SetCursorPos(br0.X, br0.Y);
-    Thread.Sleep(50);
+    int grabX = br0.X;
+    for (int dx = -4; dx <= 6; dx++) {
+      int cx = br0.X + dx;
+      IntPtr lp = (IntPtr)(((br0.Y & 0xFFFF) << 16) | (cx & 0xFFFF));
+      if ((int)SendMessage(main, 0x0084, IntPtr.Zero, lp) == 11) { grabX = cx; break; }
+    }
+    SetCursorPos(grabX, br0.Y);
+    Thread.Sleep(60);
     mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
-    Thread.Sleep(50);
+    Thread.Sleep(60);
 
-    int maxLag = 0;
+    int maxCloseLag = 0;
+    int maxHtmlLag = 0;
+    int sumHtmlLag = 0;
+    int steps = 0;
     int maxWidth = cr0.Right;
+    var trace = new System.Text.StringBuilder();
     foreach (int d in new int[] { 60, 120, 180, 240, 300, 200, 100, 20 }) {
-      SetCursorPos(br0.X + d, br0.Y);
+      SetCursorPos(grabX + d, br0.Y);
       Thread.Sleep(16);
       RECT cr;
       GetClientRect(main, out cr);
       POINT tl = new POINT { X = 0, Y = 0 };
       ClientToScreen(main, ref tl);
-      int off = MeasureCloseOffset(tl.X, tl.Y, cr.Right);
-      int lag = Math.Abs(off - baseOff);
-      if (lag > maxLag) maxLag = lag;
+      int cOff, hOff;
+      MeasureOffsets(tl.X, tl.Y, cr.Right, out cOff, out hOff);
+      int cLag = Math.Abs(cOff - baseCloseOff);
+      int hLag = Math.Abs(hOff - baseHtmlOff);
+      if (cLag > maxCloseLag) maxCloseLag = cLag;
+      if (hLag > maxHtmlLag) maxHtmlLag = hLag;
+      sumHtmlLag += hLag;
+      steps++;
       if (cr.Right > maxWidth) maxWidth = cr.Right;
+      trace.Append(String.Format("[d={0}:w={1}:c={2}:h={3}] ", d, cr.Right, cLag, hLag));
     }
     mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
     Thread.Sleep(200);
-    return baseOff + "|" + maxLag + "|" + maxWidth;
+    RECT crEnd;
+    GetClientRect(main, out crEnd);
+    POINT tlEnd = new POINT { X = 0, Y = 0 };
+    ClientToScreen(main, ref tlEnd);
+    int cEnd, hEnd;
+    MeasureOffsets(tlEnd.X, tlEnd.Y, crEnd.Right, out cEnd, out hEnd);
+    int endHtmlLag = Math.Abs(hEnd - baseHtmlOff);
+    int avgHtmlLag = steps > 0 ? (sumHtmlLag / steps) : 0;
+    return baseCloseOff + "|" + maxCloseLag + "|" + baseHtmlOff + "|" + maxHtmlLag + "|" + avgHtmlLag + "|" + endHtmlLag + "|" + maxWidth + "|" + trace.ToString();
   }
 }
 "@
@@ -520,11 +560,21 @@ public class E2eCaptionLagCheck {
       fs.unlinkSync(tmpPs);
     } catch {}
   }
-  const [baseCloseOff, maxLagPx, resizedMaxW] = captionLagOut.split("|").map(Number);
+  const parts = captionLagOut.split("|");
+  const [baseCloseOff, maxCloseLagPx, baseHtmlOff, maxHtmlLagPx, avgHtmlLagPx, endHtmlLagPx, resizedMaxW] =
+    parts.slice(0, 7).map(Number);
+  const traceStr = parts.slice(7).join("|");
   record(
-    "9. Native Win32 caption controls keep 0px lag from window right edge during rapid resize drag",
-    baseCloseOff > 0 && baseCloseOff < 60 && maxLagPx <= 2 && resizedMaxW >= 1450,
-    `baseCloseOff=${baseCloseOff}px, maxLagPx=${maxLagPx}px, resizedMaxW=${resizedMaxW}px`,
+    "9. Native caption & HTML toolbar buttons track rapid border drag smoothly",
+    baseCloseOff > 0 &&
+      baseCloseOff < 60 &&
+      maxCloseLagPx <= 2 &&
+      baseHtmlOff > 150 &&
+      avgHtmlLagPx <= 20 &&
+      maxHtmlLagPx <= 65 &&
+      endHtmlLagPx <= 2 &&
+      resizedMaxW >= 1450,
+    `baseClose=${baseCloseOff}px, maxCloseLag=${maxCloseLagPx}px, avgHtmlLag=${avgHtmlLagPx}px, maxHtmlLag=${maxHtmlLagPx}px, endHtmlLag=${endHtmlLagPx}px, resizedMaxW=${resizedMaxW}px trace=${traceStr}`,
   );
 
   const failed = results.filter((r) => !r.pass);

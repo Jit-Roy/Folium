@@ -23,6 +23,7 @@ const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_SHOWWINDOW: u32 = 0x0040;
 const SWP_NOCOPYBITS: u32 = 0x0100;
+const SWP_NOMOVE: u32 = 0x0002;
 
 const RDW_INVALIDATE: u32 = 0x0001;
 const RDW_UPDATENOW: u32 = 0x0100;
@@ -34,6 +35,9 @@ const WM_CLOSE: u32 = 0x0010;
 const WM_ERASEBKGND: u32 = 0x0014;
 const WM_SHOWWINDOW: u32 = 0x0018;
 const WM_WINDOWPOSCHANGED: u32 = 0x0047;
+const WM_CAPTURECHANGED: u32 = 0x0215;
+const WM_ENTERSIZEMOVE: u32 = 0x0231;
+const WM_EXITSIZEMOVE: u32 = 0x0232;
 const WM_NCHITTEST: u32 = 0x0084;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
@@ -141,6 +145,13 @@ extern "system" {
     ) -> isize;
     fn SetWindowLongPtrW(hwnd: Hwnd, n_index: i32, dw_new_long: isize) -> isize;
     fn GetClientRect(hwnd: Hwnd, lp_rect: *mut Rect) -> i32;
+    fn GetWindowRect(hwnd: Hwnd, lp_rect: *mut Rect) -> i32;
+    fn FindWindowExW(
+        hwnd_parent: Hwnd,
+        hwnd_child_after: Hwnd,
+        lpsz_class: *const u16,
+        lpsz_window: *const u16,
+    ) -> Hwnd;
     fn ClientToScreen(hwnd: Hwnd, lp_point: *mut Point) -> i32;
     fn IsIconic(hwnd: Hwnd) -> i32;
     fn IsWindowVisible(hwnd: Hwnd) -> i32;
@@ -225,10 +236,16 @@ extern "system" {
     ) -> i32;
 }
 
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmFlush() -> i32;
+}
+
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 static CAPTION_HWND: AtomicIsize = AtomicIsize::new(0);
 static PREV_MAIN_PROC: AtomicIsize = AtomicIsize::new(0);
 static GDIP_TOKEN: AtomicUsize = AtomicUsize::new(0);
+static IN_SIZE_MOVE: AtomicBool = AtomicBool::new(false);
 
 static HOVER_BTN: AtomicI32 = AtomicI32::new(-1);
 static PRESSED_BTN: AtomicI32 = AtomicI32::new(-1);
@@ -304,6 +321,49 @@ fn sync_caption_bounds(main_hwnd: Hwnd) {
             0,
             RDW_INVALIDATE | RDW_UPDATENOW,
         );
+    }
+}
+
+fn sync_main_webview_bounds(main_hwnd: Hwnd) {
+    let mut rc = Rect::default();
+    if unsafe { GetClientRect(main_hwnd, &mut rc) } == 0 {
+        return;
+    }
+    let client_w = rc.right - rc.left;
+    let client_h = rc.bottom - rc.top;
+    if client_w <= 0 || client_h <= 0 {
+        return;
+    }
+    let cls: Vec<u16> = "WRY_WEBVIEW\0".encode_utf16().collect();
+    let mut tl = Point::default();
+    unsafe {
+        if ClientToScreen(main_hwnd, &mut tl) == 0 {
+            return;
+        }
+        // Walk child WRY_WEBVIEWs and resize only the main root WebView anchored at (tl.x, tl.y)
+        let mut child = FindWindowExW(main_hwnd, 0, cls.as_ptr(), std::ptr::null());
+        while child != 0 {
+            let mut wrc = Rect::default();
+            if GetWindowRect(child, &mut wrc) != 0
+                && (wrc.left - tl.x).abs() <= 2
+                && (wrc.top - tl.y).abs() <= 2
+            {
+                SetWindowPos(
+                    child,
+                    0,
+                    0,
+                    0,
+                    client_w,
+                    client_h,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+                );
+                break;
+            }
+            child = FindWindowExW(main_hwnd, child, cls.as_ptr(), std::ptr::null());
+        }
+        if IN_SIZE_MOVE.load(Ordering::Relaxed) {
+            let _ = DwmFlush();
+        }
     }
 }
 
@@ -580,6 +640,12 @@ unsafe extern "system" fn main_subclass_proc(
     };
 
     match msg {
+        WM_ENTERSIZEMOVE => {
+            IN_SIZE_MOVE.store(true, Ordering::Relaxed);
+        }
+        WM_EXITSIZEMOVE | WM_CAPTURECHANGED => {
+            IN_SIZE_MOVE.store(false, Ordering::Relaxed);
+        }
         WM_SIZE => {
             if wparam == SIZE_MINIMIZED {
                 let cap_hwnd = CAPTION_HWND.load(Ordering::Acquire);
@@ -588,6 +654,7 @@ unsafe extern "system" fn main_subclass_proc(
                 }
             } else {
                 sync_caption_bounds(hwnd);
+                sync_main_webview_bounds(hwnd);
             }
         }
         WM_WINDOWPOSCHANGED | WM_DPICHANGED => {
