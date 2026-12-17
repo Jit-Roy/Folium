@@ -32,11 +32,27 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
   useEffect(() => {
     const win = getCurrentWindow();
     let unlisten: (() => void) | null = null;
+    let rafId: number | null = null;
+    let trailingTimer: number | null = null;
 
-    win.isMaximized().then(setMaximized).catch(() => {});
+    const syncMaxState = () => {
+      win
+        .isMaximized()
+        .then((next) => setMaximized((prev) => (prev === next ? prev : next)))
+        .catch(() => {});
+    };
+
+    syncMaxState();
     win
       .onResized(() => {
-        win.isMaximized().then(setMaximized).catch(() => {});
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = null;
+            syncMaxState();
+          });
+        }
+        if (trailingTimer !== null) window.clearTimeout(trailingTimer);
+        trailingTimer = window.setTimeout(syncMaxState, 90);
       })
       .then((fn) => {
         unlisten = fn;
@@ -44,6 +60,8 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
       .catch(() => {});
 
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (trailingTimer !== null) window.clearTimeout(trailingTimer);
       if (unlisten) unlisten();
     };
   }, []);

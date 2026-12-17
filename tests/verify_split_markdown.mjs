@@ -148,7 +148,7 @@ try {
   // 4. Bidirectional Scroll Sync: Raw -> Canvas, then Canvas -> Raw
   const scrollRawResult = await evalJs(`(async () => {
     const ta = document.querySelector("textarea[aria-label='Raw Markdown Editor']");
-    const canvas = document.querySelector(".ProseMirror").closest("div[style*='overflow-y']") || document.querySelector(".ProseMirror").parentElement.parentElement;
+    const canvas = document.querySelector(".ProseMirror").closest("[data-folium-canvas-scroll='true']") || document.querySelector(".ProseMirror").closest("div[style*='overflow-y']") || document.querySelector(".ProseMirror").parentElement.parentElement.parentElement;
     ta.scrollTop = 0;
     canvas.scrollTop = 0;
     await new Promise(r => setTimeout(r, 150));

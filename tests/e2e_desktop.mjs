@@ -315,7 +315,7 @@ try {
       const pm = document.querySelector(".ProseMirror");
       const ta = document.querySelector("textarea[aria-label='Raw Markdown Editor']");
       const hl = document.querySelector(".folium-raw-highlight");
-      const canvas = pm?.closest("div[style*='overflow-y']") || pm?.parentElement?.parentElement;
+      const canvas = pm?.closest("[data-folium-canvas-scroll='true']");
       const galleryRows = pm?.querySelectorAll("[data-folium-image-row], .folium-image-gallery, img").length || 0;
       const hasOrphan4 = Array.from(pm?.querySelectorAll("p") || []).some(p => p.textContent?.trim() === "4");
       const katexCount = pm?.querySelectorAll(".katex").length || 0;
@@ -336,6 +336,9 @@ try {
         galleryRows,
         hasOrphan4,
         katexCount,
+        canvasScrollH: canvas?.scrollHeight || 0,
+        canvasClientH: canvas?.clientHeight || 0,
+        canvasOverflowY: canvas ? getComputedStyle(canvas).overflowY : "",
         canvasAfterRawScroll,
         rawAfterCanvasScroll,
         hlScrollMatches,
@@ -352,6 +355,68 @@ try {
       galleryAndScroll.rawAfterCanvasScroll < 450 &&
       galleryAndScroll.hlScrollMatches,
     JSON.stringify(galleryAndScroll),
+  );
+
+  // 8. Regression guard: wide <pre> ASCII diagram + wide table + long unbreakable URL must NEVER add horizontal scrollbar on Canvas or wrapped Raw view; Alt+Z toggles Raw wrap
+  const wideDoc = [
+    "# AUXILIARY VERBS",
+    "",
+    "```",
+    "                Auxiliaries & Verbs Classification",
+    "  Primary Auxiliary    Modal Auxiliary    Marginal Auxiliary    Action or State Verbs",
+    "         |                    |                   |",
+    "    Be, Do, Have         Can, Could,        Need, Dare, Ought to, Used to",
+    "```",
+    "",
+    "https://example.com/very/long/continuous/unbreakable/path/that/should/wrap/cleanly/without/creating/a/horizontal/scrollbar/on/canvas/or/raw/editor",
+    "",
+    "| Column One Header | Column Two Header | Column Three Header | Column Four Header |",
+    "| :--- | :--- | :--- | :--- |",
+    "| VeryLongWordOneWithoutSpaces | VeryLongWordTwoWithoutSpaces | Alpha Beta | Gamma Delta |",
+  ].join("\n");
+
+  await evalJs(`(() => {
+    const ta = document.querySelector("textarea[aria-label='Raw Markdown Editor']");
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+    setter.call(ta, ${JSON.stringify(wideDoc)});
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await sleep(450);
+
+  const overflowBeforeAltZ = JSON.parse(
+    await evalJs(`(() => {
+      const pm = document.querySelector(".ProseMirror");
+      const canvas = pm?.closest("[data-folium-canvas-scroll='true']");
+      const ta = document.querySelector("textarea[aria-label='Raw Markdown Editor']");
+      return JSON.stringify({
+        canvasScrollW: canvas?.scrollWidth || 0,
+        canvasClientW: canvas?.clientWidth || 0,
+        taScrollW: ta?.scrollWidth || 0,
+        taClientW: ta?.clientWidth || 0,
+        rawWhiteSpace: ta ? getComputedStyle(ta).whiteSpace : "",
+      });
+    })()`),
+  );
+
+  // Toggle Alt+Z inside Raw textarea -> switches to pre (no wrap), then Alt+Z back -> pre-wrap
+  const taFocusPt = await getPt(`document.querySelector("textarea[aria-label='Raw Markdown Editor']")`);
+  await clickAt(taFocusPt.x, taFocusPt.y);
+  await sleep(80);
+  await pressKey("z", "KeyZ", 90, 1); // Alt modifier = 1 in CDP
+  await sleep(150);
+  const unwrappedSpace = await evalJs(`getComputedStyle(document.querySelector("textarea[aria-label='Raw Markdown Editor']")).whiteSpace`);
+  await pressKey("z", "KeyZ", 90, 1);
+  await sleep(150);
+  const rewrappedSpace = await evalJs(`getComputedStyle(document.querySelector("textarea[aria-label='Raw Markdown Editor']")).whiteSpace`);
+
+  record(
+    "8. Canvas & Raw panes avoid outer horizontal scrollbars on wide diagrams/tables and Alt+Z toggles Raw wrap",
+    overflowBeforeAltZ.canvasScrollW <= overflowBeforeAltZ.canvasClientW &&
+      overflowBeforeAltZ.taScrollW <= overflowBeforeAltZ.taClientW &&
+      overflowBeforeAltZ.rawWhiteSpace === "pre-wrap" &&
+      unwrappedSpace === "pre" &&
+      rewrappedSpace === "pre-wrap",
+    JSON.stringify({ ...overflowBeforeAltZ, unwrappedSpace, rewrappedSpace }),
   );
 
   const failed = results.filter((r) => !r.pass);

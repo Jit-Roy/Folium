@@ -574,6 +574,7 @@ export const NoteEditorView: React.FC<Props> = ({
   const [rawMarkdown, setRawMarkdown] = useState("");
   const [loadedKey, setLoadedKey] = useState<string>("");
   const [rawAreaWidth, setRawAreaWidth] = useState(480);
+  const [rawWordWrap, setRawWordWrap] = useState(true);
   const [saveStatus, setSaveStatus] = useState("Saved");
   const [wordCount, setWordCount] = useState(0);
   const [showFind, setShowFind] = useState(false);
@@ -2642,6 +2643,9 @@ ${body}
   useLayoutEffect(() => {
     const ta = rawTextareaRef.current;
     if (!ta || viewMode === "canvas") return;
+    if (ta.clientWidth > 40 && ta.clientWidth !== rawAreaWidth) {
+      setRawAreaWidth(ta.clientWidth);
+    }
     if (rawHighlightRef.current) {
       rawHighlightRef.current.scrollTop = ta.scrollTop;
       rawHighlightRef.current.scrollLeft = ta.scrollLeft;
@@ -2649,7 +2653,7 @@ ${body}
     if (rawGutterRef.current) {
       rawGutterRef.current.scrollTop = ta.scrollTop;
     }
-  }, [viewMode, isContentReady, loadedKey, displayedRawMarkdown]);
+  }, [viewMode, isContentReady, loadedKey, displayedRawMarkdown, splitRatio, rawWordWrap, rawAreaWidth]);
 
   useEffect(() => {
     if (viewMode !== "split" || !isContentReady) return;
@@ -3746,6 +3750,7 @@ ${body}
               )}
               <div
                 ref={canvasScrollRef}
+                data-folium-canvas-scroll="true"
                 onScroll={handleCanvasScroll}
                 onMouseDownCapture={isReadOnlyModuleSubtopics ? undefined : handleCanvasEmptySpaceMouseDown}
                 onContextMenu={openCanvasContextMenu}
@@ -3754,10 +3759,11 @@ ${body}
                   minWidth: 0,
                   minHeight: 0,
                   overflowY: "auto",
+                  overflowX: "hidden",
                   padding: viewMode === "split" ? "12px 24px 24px 28px" : "12px 36px 24px 36px",
                 }}
               >
-                <div style={{ width: "100%" }}>
+                <div style={{ width: "100%", maxWidth: "100%", minWidth: 0 }}>
                   {/* Topic Title */}
                   <div style={{ marginTop: 10, marginBottom: 8 }}>
                     <h1
@@ -3910,7 +3916,8 @@ ${body}
                         position: "absolute",
                         top: 0,
                         left: 0,
-                        width: rawAreaWidth,
+                        width: rawWordWrap ? rawAreaWidth : "max-content",
+                        minWidth: rawAreaWidth,
                         visibility: "hidden",
                         pointerEvents: "none",
                         zIndex: -1,
@@ -3921,8 +3928,8 @@ ${body}
                         lineHeight: `${RAW_LINE_HEIGHT}px`,
                         fontVariantLigatures: "none",
                         tabSize: 2,
-                        whiteSpace: "pre-wrap",
-                        overflowWrap: "break-word",
+                        whiteSpace: rawWordWrap ? "pre-wrap" : "pre",
+                        overflowWrap: rawWordWrap ? "break-word" : "normal",
                         boxSizing: "border-box",
                       }}
                     >
@@ -3938,7 +3945,8 @@ ${body}
                     >
                       <div
                         style={{
-                          width: rawAreaWidth,
+                          width: rawWordWrap ? rawAreaWidth : "max-content",
+                          minWidth: rawAreaWidth,
                           padding: viewMode === "split" ? "16px 18px 120px 12px" : "16px 18px 24px 12px",
                           fontFamily: "'Cascadia Code', Consolas, 'Courier New', monospace",
                           fontSize: 13,
@@ -3946,8 +3954,8 @@ ${body}
                           lineHeight: `${RAW_LINE_HEIGHT}px`,
                           fontVariantLigatures: "none",
                           tabSize: 2,
-                          whiteSpace: "pre-wrap",
-                          overflowWrap: "break-word",
+                          whiteSpace: rawWordWrap ? "pre-wrap" : "pre",
+                          overflowWrap: rawWordWrap ? "break-word" : "normal",
                           boxSizing: "border-box",
                         }}
                       >
@@ -3984,6 +3992,11 @@ ${body}
                       onChange={(e) => handleRawMarkdownChange(e.target.value)}
                       onScroll={handleRawScroll}
                       onKeyDown={(e) => {
+                        if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "z") {
+                          e.preventDefault();
+                          setRawWordWrap((v) => !v);
+                          return;
+                        }
                         if (e.key === "Tab" && !isLocked && !isReadOnlyModuleSubtopics) {
                           e.preventDefault();
                           const ta = e.currentTarget;
@@ -4013,8 +4026,9 @@ ${body}
                         lineHeight: `${RAW_LINE_HEIGHT}px`,
                         fontVariantLigatures: "none",
                         tabSize: 2,
-                        whiteSpace: "pre-wrap",
-                        overflowWrap: "break-word",
+                        whiteSpace: rawWordWrap ? "pre-wrap" : "pre",
+                        overflowWrap: rawWordWrap ? "break-word" : "normal",
+                        overflowX: rawWordWrap ? "hidden" : "auto",
                         overflowY: "auto",
                         boxSizing: "border-box",
                       }}

@@ -7,8 +7,29 @@ use db::{
     save_window_bounds, DbState, WindowBoundsState, WindowTrackState,
 };
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WindowEvent};
+
+static BOUNDS_SAVE_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn schedule_window_bounds_save(app_handle: tauri::AppHandle) {
+    let gen = BOUNDS_SAVE_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        if BOUNDS_SAVE_GEN.load(Ordering::Relaxed) != gen {
+            return;
+        }
+        let track = app_handle.state::<WindowTrackState>();
+        let db = app_handle.state::<DbState>();
+        let snapshot = track.bounds.lock().ok().map(|b| b.clone());
+        if let Some(b) = snapshot {
+            if let Ok(conn) = db.conn.lock() {
+                save_window_bounds(&conn, &b);
+            }
+        }
+    });
+}
 
 fn is_position_on_any_monitor(
     win: &tauri::WebviewWindow,
@@ -110,15 +131,12 @@ pub fn run() {
                         return;
                     }
                     let track = window.state::<WindowTrackState>();
-                    let db = window.state::<DbState>();
                     if let Ok(mut b) = track.bounds.lock() {
                         b.x = pos.x;
                         b.y = pos.y;
                         b.maximized = false;
-                        if let Ok(conn) = db.conn.lock() {
-                            save_window_bounds(&conn, &b);
-                        }
                     };
+                    schedule_window_bounds_save(window.app_handle().clone());
                 }
                 WindowEvent::Resized(size) => {
                     if window.is_minimized().unwrap_or(false) {
@@ -126,7 +144,6 @@ pub fn run() {
                     }
                     let is_max = window.is_maximized().unwrap_or(false);
                     let track = window.state::<WindowTrackState>();
-                    let db = window.state::<DbState>();
                     if let Ok(mut b) = track.bounds.lock() {
                         b.maximized = is_max;
                         if !is_max && size.width >= 400 && size.height >= 300 {
@@ -137,10 +154,8 @@ pub fn run() {
                                 b.y = pos.y;
                             }
                         }
-                        if let Ok(conn) = db.conn.lock() {
-                            save_window_bounds(&conn, &b);
-                        }
                     };
+                    schedule_window_bounds_save(window.app_handle().clone());
                 }
                 WindowEvent::CloseRequested { api, .. } => {
                     let track = window.state::<WindowTrackState>();
