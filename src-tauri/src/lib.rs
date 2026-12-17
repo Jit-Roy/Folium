@@ -1,3 +1,5 @@
+#[cfg(target_os = "windows")]
+mod caption;
 mod commands;
 mod db;
 mod vault;
@@ -115,6 +117,8 @@ pub fn run() {
                 }
                 let _ = main_win.show();
                 let _ = main_win.set_focus();
+                #[cfg(target_os = "windows")]
+                caption::init_native_caption(&main_win);
             }
 
             Ok(())

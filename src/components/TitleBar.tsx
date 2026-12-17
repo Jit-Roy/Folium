@@ -87,6 +87,8 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
   }, [exportMenuOpen]);
 
   const win = getCurrentWindow();
+  const isWindows =
+    typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
 
   return (
     <div
@@ -257,29 +259,35 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
           </div>
         )}
 
-        <CaptionButton title="Minimize" onClick={() => win.minimize().catch(() => {})}>
-          <Minus size={14} strokeWidth={1.6} />
-        </CaptionButton>
+        {isWindows ? (
+          <div style={{ width: 138, height: "100%", flexShrink: 0 }} aria-hidden="true" />
+        ) : (
+          <>
+            <CaptionButton title="Minimize" onClick={() => win.minimize().catch(() => {})}>
+              <Minus size={14} strokeWidth={1.6} />
+            </CaptionButton>
 
-        <CaptionButton
-          title={maximized ? "Restore Down" : "Maximize"}
-          onClick={() => win.toggleMaximize().catch(() => {})}
-        >
-          {maximized ? (
-            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
-              <rect x="3.5" y="1.5" width="7" height="7" rx="0.8" />
-              <path d="M1.5 3.5v7h7" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          ) : (
-            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
-              <rect x="1.5" y="1.5" width="9" height="9" rx="1" />
-            </svg>
-          )}
-        </CaptionButton>
+            <CaptionButton
+              title={maximized ? "Restore Down" : "Maximize"}
+              onClick={() => win.toggleMaximize().catch(() => {})}
+            >
+              {maximized ? (
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+                  <rect x="3.5" y="1.5" width="7" height="7" rx="0.8" />
+                  <path d="M1.5 3.5v7h7" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              ) : (
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+                  <rect x="1.5" y="1.5" width="9" height="9" rx="1" />
+                </svg>
+              )}
+            </CaptionButton>
 
-        <CaptionButton title="Close" danger onClick={() => win.close().catch(() => {})}>
-          <X size={15} strokeWidth={1.6} />
-        </CaptionButton>
+            <CaptionButton title="Close" danger onClick={() => win.close().catch(() => {})}>
+              <X size={15} strokeWidth={1.6} />
+            </CaptionButton>
+          </>
+        )}
       </div>
     </div>
   );

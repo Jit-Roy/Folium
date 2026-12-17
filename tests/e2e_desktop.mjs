@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execSync } from "node:child_process";
 import { launchFoliumCdp, sleep } from "./_cdp_helper.mjs";
 
 const results = [];
@@ -417,6 +421,110 @@ try {
       unwrappedSpace === "pre" &&
       rewrappedSpace === "pre-wrap",
     JSON.stringify({ ...overflowBeforeAltZ, unwrappedSpace, rewrappedSpace }),
+  );
+
+  // 9. Rapid Win32 border drag keeps Minimize/Maximize/Close caption buttons locked at 0px lag from window right edge
+  const psResizeCheck = `
+Add-Type -ReferencedAssemblies @("System.Drawing") -TypeDefinition @"
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+public class E2eCaptionLagCheck {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+
+  static int MeasureCloseOffset(int screenLeft, int screenTop, int width) {
+    int stripH = 44;
+    int scanW = Math.Min(160, width);
+    int scanX = screenLeft + width - scanW;
+    using (Bitmap bmp = new Bitmap(scanW, stripH)) {
+      using (Graphics g = Graphics.FromImage(bmp)) {
+        g.CopyFromScreen(scanX, screenTop, 0, 0, new Size(scanW, stripH));
+      }
+      int rightmost = -1;
+      for (int y = 8; y < 38; y++) {
+        for (int x = scanW - 1; x >= 0; x--) {
+          Color c = bmp.GetPixel(x, y);
+          if (((c.R + c.G + c.B) / 3) > 130) {
+            if (x > rightmost) rightmost = x;
+            break;
+          }
+        }
+      }
+      return rightmost < 0 ? -999 : (scanW - 1) - rightmost;
+    }
+  }
+
+  public static string Run(int pid) {
+    SetProcessDPIAware();
+    var p = System.Diagnostics.Process.GetProcessById(pid);
+    IntPtr main = p.MainWindowHandle;
+    SetForegroundWindow(main);
+    SetWindowPos(main, IntPtr.Zero, 60, 60, 1220, 820, 0x0040);
+    Thread.Sleep(300);
+
+    RECT cr0;
+    GetClientRect(main, out cr0);
+    POINT tl0 = new POINT { X = 0, Y = 0 };
+    POINT br0 = new POINT { X = cr0.Right, Y = (cr0.Top + cr0.Bottom) / 2 };
+    ClientToScreen(main, ref tl0);
+    ClientToScreen(main, ref br0);
+    int baseOff = MeasureCloseOffset(tl0.X, tl0.Y, cr0.Right);
+
+    SetCursorPos(br0.X, br0.Y);
+    Thread.Sleep(50);
+    mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+    Thread.Sleep(50);
+
+    int maxLag = 0;
+    int maxWidth = cr0.Right;
+    foreach (int d in new int[] { 60, 120, 180, 240, 300, 200, 100, 20 }) {
+      SetCursorPos(br0.X + d, br0.Y);
+      Thread.Sleep(16);
+      RECT cr;
+      GetClientRect(main, out cr);
+      POINT tl = new POINT { X = 0, Y = 0 };
+      ClientToScreen(main, ref tl);
+      int off = MeasureCloseOffset(tl.X, tl.Y, cr.Right);
+      int lag = Math.Abs(off - baseOff);
+      if (lag > maxLag) maxLag = lag;
+      if (cr.Right > maxWidth) maxWidth = cr.Right;
+    }
+    mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+    Thread.Sleep(200);
+    return baseOff + "|" + maxLag + "|" + maxWidth;
+  }
+}
+"@
+[E2eCaptionLagCheck]::Run(${session.proc.pid})
+`;
+  const tmpPs = path.join(os.tmpdir(), "folium_e2e_caption_lag.ps1");
+  fs.writeFileSync(tmpPs, psResizeCheck, "utf8");
+  let captionLagOut = "";
+  try {
+    captionLagOut = execSync(`powershell -NoProfile -ExecutionPolicy Bypass -File "${tmpPs}"`, {
+      encoding: "utf8",
+    }).trim();
+  } finally {
+    try {
+      fs.unlinkSync(tmpPs);
+    } catch {}
+  }
+  const [baseCloseOff, maxLagPx, resizedMaxW] = captionLagOut.split("|").map(Number);
+  record(
+    "9. Native Win32 caption controls keep 0px lag from window right edge during rapid resize drag",
+    baseCloseOff > 0 && baseCloseOff < 60 && maxLagPx <= 2 && resizedMaxW >= 1450,
+    `baseCloseOff=${baseCloseOff}px, maxLagPx=${maxLagPx}px, resizedMaxW=${resizedMaxW}px`,
   );
 
   const failed = results.filter((r) => !r.pass);
