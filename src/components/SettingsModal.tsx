@@ -656,7 +656,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div>
                 <h2 style={pageTitleStyle}>About Folium</h2>
                 <div style={{ fontSize: 13, fontWeight: 600, color: "#B48EAD", marginBottom: 10 }}>
-                  Folium 2.0 (Tauri v2 + Windows WebView2)
+                  Folium 1.0 (Tauri v2 + Windows WebView2)
                 </div>
                 <p style={{ color: "#CCCCCC", fontSize: 12.5, lineHeight: 1.65, margin: 0 }}>
                   Fast offline Markdown &amp; LaTeX study notebook built with Rust, SQLite, React,
