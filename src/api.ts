@@ -1,5 +1,15 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
+
+function invokeAi<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const hook = (
+    globalThis as {
+      __FOLIUM_AI_TEST_INVOKE__?: (c: string, a?: Record<string, unknown>) => Promise<unknown>;
+    }
+  ).__FOLIUM_AI_TEST_INVOKE__;
+  if (hook) return hook(cmd, args) as Promise<T>;
+  return invoke<T>(cmd, args);
+}
 import type { AiStatusSnapshot } from "./lib/aiStateMachine";
 import type {
   JournalEntry,
@@ -226,19 +236,21 @@ export const api = {
   aiCancelDownload: () => invoke<void>("ai_cancel_download"),
   aiCheckForUpdate: () => invoke<AiUpdateCheckResult>("ai_check_for_update"),
   aiAuthenticate: (methodId = "oauth-personal") =>
-    invoke<AiStatusSnapshot>("ai_authenticate", { methodId }),
-  aiCancelAuth: () => invoke<void>("ai_cancel_auth"),
+    invokeAi<AiStatusSnapshot>("ai_authenticate", { methodId }),
+  aiSubmitAuthCode: (code: string) =>
+    invokeAi<AiStatusSnapshot>("ai_submit_auth_code", { code }),
+  aiCancelAuth: () => invokeAi<void>("ai_cancel_auth"),
   aiNewChat: () => invoke<AiStatusSnapshot>("ai_new_chat"),
   aiSendPrompt: (request: AiPromptRequestDto) =>
     invoke<void>("ai_send_prompt", { request }),
   aiCancelPrompt: () => invoke<void>("ai_cancel_prompt"),
-  aiSignOut: () => invoke<AiStatusSnapshot>("ai_sign_out"),
+  aiSignOut: () => invokeAi<AiStatusSnapshot>("ai_sign_out"),
   aiRemoveInstallation: () => invoke<AiStatusSnapshot>("ai_remove_installation"),
   aiResolveMcpToolCall: (requestId: string, ok: boolean, payload: unknown) =>
     invoke<boolean>("ai_resolve_mcp_tool_call", { requestId, ok, payload }),
   aiOpenTermsUrl: () => invoke<void>("ai_open_terms_url"),
   aiOpenExternalUrl: (url: string) =>
-    invoke<void>("ai_open_external_url", { url }),
+    invokeAi<void>("ai_open_external_url", { url }),
   aiSetModel: (modelId: string) =>
     invoke<AiStatusSnapshot>("ai_set_model", { modelId }),
   aiSetConfigOption: (configId: string, value: string) =>

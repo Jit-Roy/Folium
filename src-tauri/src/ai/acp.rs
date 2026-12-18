@@ -721,6 +721,306 @@ impl AcpClient {
     }
 }
 
+/// Interactive login child (`agy acp --login`) managed completely via stdio.
+pub struct AcpLoginProcess {
+    child: Mutex<Option<Child>>,
+    stdin: Mutex<Option<ChildStdin>>,
+    #[cfg(windows)]
+    _job: Mutex<Option<win_job::JobGuard>>,
+    output_lines: Arc<Mutex<Vec<String>>>,
+}
+
+pub struct AcpLoginStart {
+    pub process: Arc<AcpLoginProcess>,
+    pub auth_url: Option<String>,
+    pub already_unified_active: bool,
+    pub early_error: Option<String>,
+}
+
+impl AcpLoginProcess {
+    /// Spawns official `agy acp --login` in an empty working directory and waits briefly
+    /// for it to emit the official Google OAuth URL (or an early status/error).
+    pub async fn start(binary_path: &Path, empty_cwd: &Path) -> Result<AcpLoginStart, String> {
+        let mut cmd = Command::new(binary_path);
+        cmd.arg("acp")
+            .arg("--login")
+            .current_dir(empty_cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to start Antigravity login helper: {}", e))?;
+
+        #[cfg(windows)]
+        let job_guard = child.id().and_then(win_job::JobGuard::attach_pid);
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "Failed to acquire login stdin".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Failed to acquire login stdout".to_string())?;
+        let stderr = child.stderr.take();
+
+        let output_lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+
+        let lines_out = Arc::clone(&output_lines);
+        let tx_out = tx.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                lines_out.lock().await.push(line.clone());
+                let _ = tx_out.send(line);
+            }
+        });
+
+        if let Some(err_stream) = stderr {
+            let lines_err = Arc::clone(&output_lines);
+            let tx_err = tx.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(err_stream).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    lines_err.lock().await.push(line.clone());
+                    let _ = tx_err.send(line);
+                }
+            });
+        }
+        drop(tx);
+
+        let proc_arc = Arc::new(Self {
+            child: Mutex::new(Some(child)),
+            stdin: Mutex::new(Some(stdin)),
+            #[cfg(windows)]
+            _job: Mutex::new(job_guard),
+            output_lines,
+        });
+
+        let mut auth_url: Option<String> = None;
+        let mut already_unified = false;
+        let mut collected: Vec<String> = Vec::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+
+        loop {
+            let remain = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remain.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(remain, rx.recv()).await {
+                Ok(Some(line)) => {
+                    let lower = line.to_ascii_lowercase();
+                    if lower.contains("unified google session is active")
+                        || lower.contains("already signed in")
+                    {
+                        already_unified = true;
+                        break;
+                    }
+                    if auth_url.is_none() {
+                        if let Some(url) = extract_google_oauth_url(&line) {
+                            auth_url = Some(url);
+                        }
+                    }
+                    if auth_url.is_some()
+                        && (lower.contains("paste the authorization code")
+                            || lower.contains("press enter"))
+                    {
+                        break;
+                    }
+                    collected.push(line);
+                }
+                Ok(None) => {
+                    // Process output closed early
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+
+        if already_unified {
+            proc_arc.kill().await;
+            return Ok(AcpLoginStart {
+                process: proc_arc,
+                auth_url: None,
+                already_unified_active: true,
+                early_error: None,
+            });
+        }
+
+        if auth_url.is_some() {
+            return Ok(AcpLoginStart {
+                process: proc_arc,
+                auth_url,
+                already_unified_active: false,
+                early_error: None,
+            });
+        }
+
+        // Wait briefly in case exit code + stderr explain why no URL appeared
+        let status_msg = proc_arc.finish_and_summarize().await;
+        let combined = if !collected.is_empty() {
+            collected.join(" ").trim().to_string()
+        } else {
+            status_msg.unwrap_or_else(|| "Antigravity sign-in could not start".into())
+        };
+        Ok(AcpLoginStart {
+            process: proc_arc,
+            auth_url: None,
+            already_unified_active: false,
+            early_error: Some(combined),
+        })
+    }
+
+    pub async fn submit_code(&self, code_or_url: &str) -> Result<Option<String>, String> {
+        let trimmed = code_or_url.trim();
+        if trimmed.is_empty() {
+            return Err("Please paste the authorization code or callback URL first.".into());
+        }
+        {
+            let mut stdin_guard = self.stdin.lock().await;
+            let Some(ref mut stdin) = *stdin_guard else {
+                return Err("Sign-in session is no longer active. Please try Sign in again.".into());
+            };
+            stdin
+                .write_all(format!("{}\n", trimmed).as_bytes())
+                .await
+                .map_err(|e| format!("Failed sending authorization code: {}", e))?;
+            stdin
+                .flush()
+                .await
+                .map_err(|e| format!("Failed flushing authorization code: {}", e))?;
+            // Close stdin after sending the single line so scanner reaches EOF if needed
+            *stdin_guard = None;
+        }
+
+        let mut child = {
+            let mut guard = self.child.lock().await;
+            guard.take()
+        };
+        let Some(ref mut ch) = child else {
+            return Err("Sign-in process already exited. Please try Sign in again.".into());
+        };
+
+        let status = match tokio::time::timeout(std::time::Duration::from_secs(30), ch.wait()).await
+        {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                #[cfg(windows)]
+                {
+                    *self._job.lock().await = None;
+                }
+                return Err(format!("Sign-in process error: {}", e));
+            }
+            Err(_) => {
+                let _ = ch.kill().await;
+                let _ = ch.wait().await;
+                #[cfg(windows)]
+                {
+                    *self._job.lock().await = None;
+                }
+                return Err("Timed out verifying Google authorization code with Antigravity.".into());
+            }
+        };
+
+        // Allow reader tasks a brief moment to drain final lines
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        let lines = self.output_lines.lock().await.clone();
+
+        #[cfg(windows)]
+        {
+            *self._job.lock().await = None;
+        }
+
+        if status.success() {
+            Ok(extract_logged_in_email(&lines))
+        } else {
+            let detail = summarize_login_error(&lines)
+                .unwrap_or_else(|| "Google sign-in failed. Please check the code/URL and try again.".into());
+            Err(detail)
+        }
+    }
+
+    async fn finish_and_summarize(&self) -> Option<String> {
+        if let Some(mut child) = self.child.lock().await.take() {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await;
+            let _ = child.kill().await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let lines = self.output_lines.lock().await;
+        summarize_login_error(&lines)
+    }
+
+    pub async fn kill(&self) {
+        {
+            let mut stdin_guard = self.stdin.lock().await;
+            *stdin_guard = None;
+        }
+        if let Some(mut child) = self.child.lock().await.take() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        #[cfg(windows)]
+        {
+            let mut j = self._job.lock().await;
+            *j = None;
+        }
+    }
+}
+
+pub fn extract_google_oauth_url(line: &str) -> Option<String> {
+    let url = extract_url_from_text(line)?;
+    if url.contains("accounts.google.com") {
+        Some(url)
+    } else {
+        None
+    }
+}
+
+pub fn extract_logged_in_email(lines: &[String]) -> Option<String> {
+    for line in lines.iter().rev() {
+        let trimmed = line.trim();
+        for prefix in ["Logged in as ", "Signed in as "] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                let candidate = rest.trim().trim_end_matches('.');
+                let candidate = candidate
+                    .split(" (")
+                    .next()
+                    .unwrap_or(candidate)
+                    .trim();
+                if candidate.contains('@') {
+                    return Some(candidate.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn summarize_login_error(lines: &[String]) -> Option<String> {
+    for line in lines.iter().rev() {
+        let t = line.trim();
+        if t.is_empty()
+            || t.starts_with("Open this link")
+            || t.starts_with("https://accounts.google.com")
+            || t.starts_with("Then paste")
+        {
+            continue;
+        }
+        return Some(t.to_string());
+    }
+    None
+}
+
 #[derive(Debug, Clone)]
 pub struct RpcError {
     pub code: i64,
@@ -839,5 +1139,27 @@ mod tests {
             evaluate_permission_request(&reject_unknown, MCP_SERVER_NAME),
             PermissionDecision::Reject { .. }
         ));
+    }
+
+    #[test]
+    fn login_helpers_extract_google_oauth_url_and_email() {
+        let line = "  https://accounts.google.com/o/oauth2/auth?access_type=offline&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=abc123  ";
+        assert_eq!(
+            extract_google_oauth_url(line).as_deref(),
+            Some("https://accounts.google.com/o/oauth2/auth?access_type=offline&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=abc123")
+        );
+        assert_eq!(
+            extract_google_oauth_url("http://127.0.0.1:64427/onboarding?login=true"),
+            None
+        );
+
+        let lines = vec![
+            "Open this link in a browser to log in with Google:".to_string(),
+            "Logged in as test.student@gmail.com.".to_string(),
+        ];
+        assert_eq!(
+            extract_logged_in_email(&lines).as_deref(),
+            Some("test.student@gmail.com")
+        );
     }
 }

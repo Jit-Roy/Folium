@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   AlertCircle,
@@ -19,15 +19,18 @@ import {
   Info,
   Loader2,
   Lock,
+  LogIn,
+  LogOut,
   Plus,
   RefreshCw,
   Sparkles,
   Square,
   Trash2,
   Undo2,
+  UserCircle2,
   X,
 } from "lucide-react";
-import { api, type AiChatSummaryDto } from "../api";
+import { api, type AiChatSummaryDto, type AiChatThreadDto } from "../api";
 import type { BlockEditPlan } from "../lib/aiBlockEdit";
 import type { AiStatusSnapshot } from "../lib/aiStateMachine";
 import type { TopicNode } from "../types";
@@ -147,6 +150,11 @@ type AllNotesScopePreference = "note" | "workspace";
 
 interface AntigravityPanelProps {
   visible: boolean;
+  initialAiChatId?: string;
+  initialAiChatScrollJson?: string;
+  appHydrated?: boolean;
+  onPersistState?: (patch: Record<string, string>) => void;
+  onRegisterFlushHandler?: (fn: () => Promise<void>) => () => void;
   aiStatus: AiStatusSnapshot;
   aiInitializing?: boolean;
   onAiStatusChange: (next: AiStatusSnapshot) => void;
@@ -289,6 +297,60 @@ const ModelFamilyIcon: React.FC<{ family: "gemini" | "anthropic"; dimmed?: boole
 };
 
 const VISIBLE_MSG_STEP = 30;
+const MAX_STORED_SCROLL_ENTRIES = 40;
+
+interface ChatScrollSnapshot {
+  scrollTop: number;
+  atBottom: boolean;
+  ratio: number;
+  visibleLimit: number;
+  updatedAt?: number;
+}
+
+function parseChatScrollMap(raw: string): Record<string, ChatScrollSnapshot> {
+  if (!raw) return {};
+  try {
+    const obj = JSON.parse(raw);
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
+    const out: Record<string, ChatScrollSnapshot> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (!v || typeof v !== "object") continue;
+      const rec = v as Partial<ChatScrollSnapshot>;
+      if (typeof rec.scrollTop === "number" && Number.isFinite(rec.scrollTop)) {
+        out[k] = {
+          scrollTop: Math.max(0, rec.scrollTop),
+          atBottom: Boolean(rec.atBottom),
+          ratio:
+            typeof rec.ratio === "number" && Number.isFinite(rec.ratio)
+              ? Math.min(1, Math.max(0, rec.ratio))
+              : 0,
+          visibleLimit:
+            typeof rec.visibleLimit === "number" && Number.isFinite(rec.visibleLimit) && rec.visibleLimit > 0
+              ? Math.round(rec.visibleLimit)
+              : VISIBLE_MSG_STEP,
+          updatedAt: typeof rec.updatedAt === "number" ? rec.updatedAt : undefined,
+        };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function trimChatScrollMap(
+  map: Record<string, ChatScrollSnapshot>,
+  keepChatId?: string,
+): Record<string, ChatScrollSnapshot> {
+  const entries = Object.entries(map);
+  if (entries.length <= MAX_STORED_SCROLL_ENTRIES) return map;
+  entries.sort((a, b) => (b[1].updatedAt ?? 0) - (a[1].updatedAt ?? 0));
+  const kept = entries.slice(0, MAX_STORED_SCROLL_ENTRIES);
+  if (keepChatId && map[keepChatId] && !kept.some(([k]) => k === keepChatId)) {
+    kept[kept.length - 1] = [keepChatId, map[keepChatId]];
+  }
+  return Object.fromEntries(kept);
+}
 
 function buildNormalizedTimeline(msg: ChatMessage): ChatTimelineEntry[] {
   if (Array.isArray(msg.timeline) && msg.timeline.length > 0) {
@@ -460,6 +522,11 @@ function formatToolLabel(
 
 export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   visible,
+  initialAiChatId = "",
+  initialAiChatScrollJson = "",
+  appHydrated = false,
+  onPersistState,
+  onRegisterFlushHandler,
   aiStatus,
   aiInitializing = false,
   onAiStatusChange,
@@ -512,9 +579,14 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   const [modelRefreshing, setModelRefreshing] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [authCodeInput, setAuthCodeInput] = useState("");
+  const [authSubmitting, setAuthSubmitting] = useState(false);
 
   const listRef = useRef<HTMLDivElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
   const internalInputRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = inputRefExternal ?? internalInputRef;
@@ -534,6 +606,18 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   turnChangedNotesRef.current = turnChangedNotes;
   const resumedSessionIdRef = useRef<string | null>(null);
   const needsHistorySeedRef = useRef<boolean>(false);
+  const restoredInitialChatRef = useRef<boolean>(false);
+  const visibleLimitRef = useRef<number>(visibleLimit);
+  visibleLimitRef.current = visibleLimit;
+  const scrollMapRef = useRef<Record<string, ChatScrollSnapshot>>({});
+  const hydratedScrollMapRef = useRef<boolean>(false);
+  const pendingScrollRestoreRef = useRef<{
+    chatId: string;
+    mode: "bottom" | "offset";
+    scrollTop: number;
+    ratio: number;
+  } | null>(null);
+  const isApplyingScrollRestoreRef = useRef<boolean>(false);
 
   // Strict scope rule: if top Explorer is set to a Module View, ALWAYS restrict strictly to that module.
   // When top Explorer is set to "All Notes" (scopedModule === null), allow workspace ("All Notes") or focused active note.
@@ -561,7 +645,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   }, [activeTopic, scopedModule]);
 
   const persistCurrentChatToDb = useCallback(
-    (
+    async (
       overrideMessages?: ChatMessage[],
       overrideProposals?: StagedProposal[],
       overrideTurnChanges?: TurnChangedNote[],
@@ -590,7 +674,9 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
           ? activeTopic.name
           : "All Notes";
 
-      void api
+      onPersistState?.({ active_ai_chat_id: currentChatIdRef.current });
+
+      await api
         .aiSaveChat({
           id: currentChatIdRef.current,
           title,
@@ -603,7 +689,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
         })
         .catch(() => {});
     },
-    [scopedModule, activeTopic, aiStatus.sessionId],
+    [scopedModule, activeTopic, aiStatus.sessionId, onPersistState],
   );
 
   const refreshHistoryList = useCallback(async () => {
@@ -658,10 +744,266 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
     return () => window.removeEventListener("mousedown", onDown, true);
   }, [historyOpen, refreshHistoryList]);
 
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setAccountMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [accountMenuOpen]);
+
+  // Hydrate initial per-chat scroll map once app_state loads
+  useEffect(() => {
+    if (!appHydrated || hydratedScrollMapRef.current) return;
+    hydratedScrollMapRef.current = true;
+    if (!initialAiChatScrollJson) return;
+    const initialMap = parseChatScrollMap(initialAiChatScrollJson);
+    scrollMapRef.current = trimChatScrollMap(
+      { ...initialMap, ...scrollMapRef.current },
+      currentChatIdRef.current,
+    );
+  }, [appHydrated, initialAiChatScrollJson]);
+
+  const captureCurrentChatScroll = useCallback(
+    (persistPatch = true) => {
+      const chatId = currentChatIdRef.current;
+      const el = listRef.current;
+      if (!chatId || !el || el.clientHeight <= 0 || el.scrollHeight <= 0) return;
+      if (pendingScrollRestoreRef.current?.chatId === chatId) return;
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      const atBottom = maxScroll <= 0 || maxScroll - el.scrollTop < 48;
+      const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, el.scrollTop / maxScroll)) : 1;
+      scrollMapRef.current = trimChatScrollMap(
+        {
+          ...scrollMapRef.current,
+          [chatId]: {
+            scrollTop: el.scrollTop,
+            atBottom,
+            ratio,
+            visibleLimit: visibleLimitRef.current,
+            updatedAt: Date.now(),
+          },
+        },
+        chatId,
+      );
+      if (persistPatch) {
+        onPersistState?.({
+          ai_chat_scroll_positions: JSON.stringify(scrollMapRef.current),
+        });
+      }
+    },
+    [onPersistState],
+  );
+
+  const hydrateLoadedChat = useCallback(
+    (thread: AiChatThreadDto, options?: { fromStartup?: boolean }) => {
+      const parsedMsgs: ChatMessage[] = (() => {
+        try {
+          const arr = JSON.parse(thread.messagesJson);
+          return Array.isArray(arr) ? arr : [];
+        } catch {
+          return [];
+        }
+      })();
+      const parsedProps: StagedProposal[] = (() => {
+        try {
+          const arr = JSON.parse(thread.proposalsJson);
+          return Array.isArray(arr) ? arr : [];
+        } catch {
+          return [];
+        }
+      })();
+
+      const initialParsedMap = hydratedScrollMapRef.current
+        ? scrollMapRef.current
+        : parseChatScrollMap(initialAiChatScrollJson);
+      const savedSnap = scrollMapRef.current[thread.id] ?? initialParsedMap[thread.id];
+
+      bufferedTextRef.current = "";
+      bufferedThoughtRef.current = "";
+      activeAssistantIdRef.current = null;
+      setCurrentChatId(thread.id);
+      setMessages(parsedMsgs);
+      setVisibleLimit(
+        savedSnap ? Math.max(VISIBLE_MSG_STEP, savedSnap.visibleLimit) : VISIBLE_MSG_STEP,
+      );
+      setExpandedChains({});
+      setExpandedTools({});
+      setExpandedThoughts({});
+      setExpandedChangedCards({});
+      if (!options?.fromStartup) {
+        onCloseReviewChanges?.();
+        setPermissionNotice(null);
+      }
+      const restoredChanges: TurnChangedNote[] = [];
+      for (const pm of parsedMsgs) {
+        if (Array.isArray(pm.changedNotes)) {
+          restoredChanges.push(...pm.changedNotes);
+        }
+      }
+      onReplaceTurnChangedNotes?.(restoredChanges);
+      resumedSessionIdRef.current = thread.acpSessionId ?? null;
+      needsHistorySeedRef.current = options?.fromStartup
+        ? parsedMsgs.length > 0
+        : !thread.acpSessionId || thread.acpSessionId !== aiStatus.sessionId;
+      if (onReplaceProposals) {
+        onReplaceProposals(parsedProps);
+      } else if (!options?.fromStartup) {
+        onClearChatProposals();
+      }
+
+      if (savedSnap && !savedSnap.atBottom) {
+        nearBottomRef.current = false;
+        pendingScrollRestoreRef.current = {
+          chatId: thread.id,
+          mode: "offset",
+          scrollTop: savedSnap.scrollTop,
+          ratio: savedSnap.ratio,
+        };
+      } else {
+        nearBottomRef.current = true;
+        pendingScrollRestoreRef.current = {
+          chatId: thread.id,
+          mode: "bottom",
+          scrollTop: 0,
+          ratio: 1,
+        };
+      }
+    },
+    [
+      aiStatus.sessionId,
+      initialAiChatScrollJson,
+      onClearChatProposals,
+      onCloseReviewChanges,
+      onReplaceProposals,
+      onReplaceTurnChangedNotes,
+    ],
+  );
+
+  // Restore last opened AI chat on app startup once app_state has hydrated
+  useEffect(() => {
+    if (!appHydrated || restoredInitialChatRef.current) return;
+    restoredInitialChatRef.current = true;
+    const savedId = initialAiChatId.trim();
+    if (!savedId || messagesRef.current.length > 0) return;
+
+    let active = true;
+    api
+      .aiGetChat(savedId)
+      .then((thread) => {
+        if (!active || !thread || messagesRef.current.length > 0) return;
+        hydrateLoadedChat(thread, { fromStartup: true });
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [appHydrated, initialAiChatId, hydrateLoadedChat]);
+
+  // Apply pending scroll restore reliably once the panel is visible & layout finishes settling
+  useLayoutEffect(() => {
+    const pending = pendingScrollRestoreRef.current;
+    if (!pending || pending.chatId !== currentChatId) return;
+    if (!visible || aiStatus.installState !== "ready") return;
+    const el = listRef.current;
+    if (!el || el.clientHeight <= 0 || el.scrollHeight <= 0) return;
+
+    const applyTarget = () => {
+      const curPending = pendingScrollRestoreRef.current;
+      if (!curPending || curPending.chatId !== currentChatIdRef.current) return;
+      const targetEl = listRef.current;
+      if (!targetEl || targetEl.clientHeight <= 0 || targetEl.scrollHeight <= 0) return;
+
+      isApplyingScrollRestoreRef.current = true;
+      const maxScroll = Math.max(0, targetEl.scrollHeight - targetEl.clientHeight);
+      if (curPending.mode === "bottom") {
+        targetEl.scrollTop = targetEl.scrollHeight;
+        nearBottomRef.current = true;
+      } else {
+        const targetTop = maxScroll > 0 ? Math.min(maxScroll, curPending.scrollTop) : 0;
+        targetEl.scrollTop = targetTop;
+        nearBottomRef.current = maxScroll <= 0 || maxScroll - targetTop < 48;
+      }
+      window.requestAnimationFrame(() => {
+        isApplyingScrollRestoreRef.current = false;
+      });
+    };
+
+    const cancelOnUserInteraction = () => {
+      if (pendingScrollRestoreRef.current?.chatId === currentChatId) {
+        pendingScrollRestoreRef.current = null;
+      }
+    };
+
+    el.addEventListener("wheel", cancelOnUserInteraction, { once: true, passive: true });
+    el.addEventListener("pointerdown", cancelOnUserInteraction, { once: true, passive: true });
+    el.addEventListener("touchstart", cancelOnUserInteraction, { once: true, passive: true });
+
+    applyTarget();
+    const raf1 = window.requestAnimationFrame(() => applyTarget());
+    const raf2 = window.requestAnimationFrame(() => window.requestAnimationFrame(() => applyTarget()));
+    const t1 = window.setTimeout(() => applyTarget(), 60);
+    const t2 = window.setTimeout(() => applyTarget(), 180);
+    const t3 = window.setTimeout(() => {
+      if (pendingScrollRestoreRef.current?.chatId === currentChatId) {
+        pendingScrollRestoreRef.current = null;
+        captureCurrentChatScroll(false);
+      }
+    }, 280);
+
+    return () => {
+      el.removeEventListener("wheel", cancelOnUserInteraction);
+      el.removeEventListener("pointerdown", cancelOnUserInteraction);
+      el.removeEventListener("touchstart", cancelOnUserInteraction);
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.clearTimeout(t3);
+    };
+  }, [
+    visible,
+    aiStatus.installState,
+    currentChatId,
+    messages,
+    proposals,
+    visibleLimit,
+    captureCurrentChatScroll,
+  ]);
+
+  // Flush active AI chat cleanly to SQLite before window closes
+  useEffect(() => {
+    if (!onRegisterFlushHandler) return;
+    return onRegisterFlushHandler(async () => {
+      if (
+        messagesRef.current.length > 0 ||
+        proposalsRef.current.length > 0 ||
+        turnChangedNotesRef.current.length > 0
+      ) {
+        captureCurrentChatScroll(true);
+        onPersistState?.({ active_ai_chat_id: currentChatIdRef.current });
+        await persistCurrentChatToDb();
+      }
+    });
+  }, [onRegisterFlushHandler, onPersistState, persistCurrentChatToDb, captureCurrentChatScroll]);
+
   // Save chat cleanly whenever proposals or turn changed notes change on a non-empty thread
   useEffect(() => {
     if (messagesRef.current.length > 0 || proposals.length > 0 || turnChangedNotes.length > 0) {
-      persistCurrentChatToDb(messagesRef.current, proposals, turnChangedNotes);
+      void persistCurrentChatToDb(messagesRef.current, proposals, turnChangedNotes);
     }
   }, [proposals, turnChangedNotes, persistCurrentChatToDb]);
 
@@ -882,17 +1224,58 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   };
 
   const handleSignIn = async () => {
+    setAuthCodeInput("");
     try {
-      onAiStatusChange({ ...aiStatus, authenticating: true, error: null });
+      onAiStatusChange({ ...aiStatus, authenticating: true, authUrl: null, authAwaitingCode: false, error: null });
       const next = await api.aiAuthenticate("oauth-personal");
       onAiStatusChange(next);
     } catch (err) {
       onAiStatusChange({
         ...aiStatus,
         authenticating: false,
+        authUrl: null,
+        authAwaitingCode: false,
         installState: "error",
         error: String(err),
       });
+    }
+  };
+
+  const handleSubmitAuthCode = async () => {
+    if (!authCodeInput.trim() || authSubmitting) return;
+    setAuthSubmitting(true);
+    try {
+      const next = await api.aiSubmitAuthCode(authCodeInput.trim());
+      onAiStatusChange(next);
+      if (next.authenticated && next.installState === "ready") {
+        setAuthCodeInput("");
+      }
+    } catch (err) {
+      onAiStatusChange({
+        ...aiStatus,
+        authenticating: false,
+        error: String(err),
+      });
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      const next = await api.aiSignOut();
+      setAccountMenuOpen(false);
+      setAuthCodeInput("");
+      onAiStatusChange(next);
+    } catch (err) {
+      onAiStatusChange({
+        ...aiStatus,
+        error: String(err),
+      });
+    } finally {
+      setSigningOut(false);
     }
   };
 
@@ -910,10 +1293,12 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   };
 
   const handleNewChat = async () => {
+    captureCurrentChatScroll(true);
     persistCurrentChatToDb();
     if (aiStatus.working) {
       await api.aiCancelPrompt().catch(() => {});
     }
+    pendingScrollRestoreRef.current = null;
     bufferedTextRef.current = "";
     bufferedThoughtRef.current = "";
     activeAssistantIdRef.current = null;
@@ -931,6 +1316,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
     setHistoryOpen(false);
     onClearChatProposals();
     onReplaceTurnChangedNotes?.([]);
+    onPersistState?.({ active_ai_chat_id: "" });
     try {
       const next = await api.aiNewChat();
       onAiStatusChange(next);
@@ -948,6 +1334,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
       setHistoryOpen(false);
       return;
     }
+    captureCurrentChatScroll(true);
     persistCurrentChatToDb();
     if (aiStatus.working) {
       await api.aiCancelPrompt().catch(() => {});
@@ -955,75 +1342,38 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
     try {
       const thread = await api.aiGetChat(chatId);
       if (!thread) return;
-      const parsedMsgs: ChatMessage[] = (() => {
-        try {
-          const arr = JSON.parse(thread.messagesJson);
-          return Array.isArray(arr) ? arr : [];
-        } catch {
-          return [];
-        }
-      })();
-      const parsedProps: StagedProposal[] = (() => {
-        try {
-          const arr = JSON.parse(thread.proposalsJson);
-          return Array.isArray(arr) ? arr : [];
-        } catch {
-          return [];
-        }
-      })();
-
-      bufferedTextRef.current = "";
-      bufferedThoughtRef.current = "";
-      activeAssistantIdRef.current = null;
-      setCurrentChatId(thread.id);
-      setMessages(parsedMsgs);
-      setVisibleLimit(VISIBLE_MSG_STEP);
-      setExpandedChains({});
-      setExpandedTools({});
-      setExpandedThoughts({});
-      setExpandedChangedCards({});
-      onCloseReviewChanges?.();
-      setPermissionNotice(null);
-      const restoredChanges: TurnChangedNote[] = [];
-      for (const pm of parsedMsgs) {
-        if (Array.isArray(pm.changedNotes)) {
-          restoredChanges.push(...pm.changedNotes);
-        }
-      }
-      onReplaceTurnChangedNotes?.(restoredChanges);
-      resumedSessionIdRef.current = thread.acpSessionId ?? null;
-      needsHistorySeedRef.current =
-        !thread.acpSessionId || thread.acpSessionId !== aiStatus.sessionId;
-      if (onReplaceProposals) {
-        onReplaceProposals(parsedProps);
-      } else {
-        onClearChatProposals();
-      }
+      hydrateLoadedChat(thread);
+      onPersistState?.({ active_ai_chat_id: thread.id });
       setHistoryOpen(false);
-      if (needsHistorySeedRef.current) {
+      if (!thread.acpSessionId || thread.acpSessionId !== aiStatus.sessionId) {
         // Start clean ACP session for restored chat so old ACP session state doesn't bleed across chats
         void api
           .aiNewChat()
           .then((s) => onAiStatusChange(s))
           .catch(() => {});
       }
-      window.requestAnimationFrame(() => {
-        if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
-      });
     } catch {}
   };
 
   const handleDeleteChat = async (e: React.MouseEvent, chatId: string) => {
     e.stopPropagation();
     await api.aiDeleteChat(chatId).catch(() => {});
+    if (chatId in scrollMapRef.current) {
+      const nextMap = { ...scrollMapRef.current };
+      delete nextMap[chatId];
+      scrollMapRef.current = nextMap;
+      onPersistState?.({ ai_chat_scroll_positions: JSON.stringify(nextMap) });
+    }
     setChatHistoryList((prev) => prev.filter((c) => c.id !== chatId));
     if (chatId === currentChatId) {
+      pendingScrollRestoreRef.current = null;
       bufferedTextRef.current = "";
       bufferedThoughtRef.current = "";
       activeAssistantIdRef.current = null;
       needsHistorySeedRef.current = false;
       setCurrentChatId(newChatId());
       setMessages([]);
+      onPersistState?.({ active_ai_chat_id: "" });
       setVisibleLimit(VISIBLE_MSG_STEP);
       onClearChatProposals();
       void api
@@ -1088,6 +1438,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
 
     const uid = `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const aid = `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    pendingScrollRestoreRef.current = null;
     bufferedTextRef.current = "";
     bufferedThoughtRef.current = "";
     activeAssistantIdRef.current = aid;
@@ -1148,6 +1499,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   };
 
   const handleScrollToTop = () => {
+    pendingScrollRestoreRef.current = null;
     nearBottomRef.current = false;
     if (messages.length > visibleLimit) {
       setVisibleLimit(messages.length);
@@ -1162,6 +1514,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   };
 
   const handleScrollToBottom = () => {
+    pendingScrollRestoreRef.current = null;
     nearBottomRef.current = true;
     if (listRef.current) {
       listRef.current.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" });
@@ -1177,9 +1530,14 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   };
 
   const handleListScroll = () => {
+    if (isApplyingScrollRestoreRef.current) return;
     const el = listRef.current;
     if (!el) return;
+    if (pendingScrollRestoreRef.current?.chatId === currentChatIdRef.current) {
+      pendingScrollRestoreRef.current = null;
+    }
     nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    captureCurrentChatScroll(true);
   };
 
   useEffect(() => {
@@ -1412,6 +1770,24 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
           <div style={{ fontSize: 13.5, fontWeight: 700, color: "#FFFFFF" }}>
             Sign in to Google Antigravity
           </div>
+          {aiStatus.error && (
+            <div
+              role="alert"
+              style={{
+                maxWidth: 290,
+                padding: "7px 10px",
+                borderRadius: 6,
+                backgroundColor: "rgba(191,97,106,0.12)",
+                border: "1px solid rgba(191,97,106,0.4)",
+                color: "#e8929a",
+                fontSize: 11.5,
+                lineHeight: 1.45,
+                wordBreak: "break-word",
+              }}
+            >
+              {aiStatus.error}
+            </div>
+          )}
           {!aiStatus.authenticating ? (
             <>
               <p style={{ margin: 0, fontSize: 12, color: "#9A9A9A", maxWidth: 265, lineHeight: 1.55 }}>
@@ -1430,17 +1806,133 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                   color: "#FFFFFF",
                   fontSize: 12,
                   fontWeight: 600,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
                   cursor: "pointer",
                 }}
               >
+                <LogIn size={13} />
                 Sign in with Google
               </button>
             </>
+          ) : aiStatus.authAwaitingCode ? (
+            <div
+              style={{
+                width: "100%",
+                maxWidth: 290,
+                display: "flex",
+                flexDirection: "column",
+                gap: 9,
+                textAlign: "left",
+              }}
+            >
+              <div style={{ fontSize: 11.5, color: "#D8C2DE", lineHeight: 1.5, textAlign: "center" }}>
+                Sign in with Google in your browser, then paste the authorization code or callback URL below.
+              </div>
+              {aiStatus.authUrl && (
+                <button
+                  type="button"
+                  onClick={() => api.aiOpenExternalUrl(aiStatus.authUrl!).catch(() => {})}
+                  className="folium-focus-ring"
+                  style={{
+                    alignSelf: "center",
+                    height: 26,
+                    padding: "0 10px",
+                    borderRadius: 5,
+                    border: "1px solid #352743",
+                    backgroundColor: "#1B1622",
+                    color: "#D8C2DE",
+                    fontSize: 11,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 5,
+                    cursor: "pointer",
+                  }}
+                >
+                  <ExternalLink size={11} />
+                  Open browser again
+                </button>
+              )}
+              <input
+                type="text"
+                aria-label="Google authorization code or callback URL"
+                placeholder="Paste authorization code or URL..."
+                value={authCodeInput}
+                onChange={(e) => setAuthCodeInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleSubmitAuthCode();
+                  }
+                }}
+                disabled={authSubmitting}
+                className="folium-focus-ring"
+                style={{
+                  width: "100%",
+                  height: 32,
+                  padding: "0 10px",
+                  borderRadius: 6,
+                  border: "1px solid #352743",
+                  backgroundColor: "#141218",
+                  color: "#F1EEF6",
+                  fontSize: 12,
+                  outline: "none",
+                  boxSizing: "border-box",
+                }}
+              />
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+                <button
+                  type="button"
+                  onClick={() => void handleSubmitAuthCode()}
+                  disabled={!authCodeInput.trim() || authSubmitting}
+                  className="folium-focus-ring"
+                  style={{
+                    height: 30,
+                    padding: "0 13px",
+                    borderRadius: 6,
+                    border: "1px solid #B48EAD",
+                    backgroundColor: !authCodeInput.trim() || authSubmitting ? "#221A29" : "#2D2036",
+                    color: !authCodeInput.trim() || authSubmitting ? "#8E849B" : "#FFFFFF",
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    cursor: !authCodeInput.trim() || authSubmitting ? "not-allowed" : "pointer",
+                  }}
+                >
+                  {authSubmitting && <Loader2 size={12} className="lucide-spin" />}
+                  {authSubmitting ? "Verifying..." : "Complete Sign In"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthCodeInput("");
+                    void api.aiCancelAuth().catch(() => {});
+                  }}
+                  disabled={authSubmitting}
+                  className="folium-focus-ring"
+                  style={{
+                    height: 30,
+                    padding: "0 12px",
+                    borderRadius: 6,
+                    border: "1px solid #333333",
+                    backgroundColor: "#1E1E1E",
+                    color: "#E0E0E0",
+                    fontSize: 11.5,
+                    cursor: authSubmitting ? "not-allowed" : "pointer",
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
           ) : (
             <>
               <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#D8C2DE", fontSize: 12 }}>
                 <Loader2 size={14} className="lucide-spin" color="#B48EAD" />
-                Waiting for browser...
+                Opening Google sign-in...
               </div>
               <button
                 type="button"
@@ -1686,6 +2178,156 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                 <Plus size={13} />
                 New chat
               </button>
+
+              <div ref={accountMenuRef} style={{ position: "relative" }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistoryOpen(false);
+                    setAccountMenuOpen((o) => !o);
+                  }}
+                  className={`icon-hover-btn folium-focus-ring${accountMenuOpen ? " icon-hover-btn--active" : ""}`}
+                  title={aiStatus.accountEmail ? `Account: ${aiStatus.accountEmail}` : "Antigravity account"}
+                  aria-label="Antigravity account"
+                  aria-expanded={accountMenuOpen}
+                  style={{
+                    width: 24,
+                    height: 24,
+                    padding: 0,
+                    borderRadius: 4,
+                    border: "none",
+                    backgroundColor: accountMenuOpen ? "#2D2036" : "transparent",
+                    color: accountMenuOpen ? "#B48EAD" : "#B8B4BE",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                  }}
+                >
+                  <UserCircle2 size={14} />
+                </button>
+
+                {accountMenuOpen && (
+                  <div
+                    role="dialog"
+                    aria-label="Antigravity account details"
+                    style={{
+                      position: "absolute",
+                      top: 28,
+                      right: 0,
+                      width: 236,
+                      zIndex: 48,
+                      backgroundColor: "#18161D",
+                      border: "1px solid #322A3D",
+                      borderRadius: 8,
+                      boxShadow: "0 14px 34px rgba(0,0,0,0.75)",
+                      padding: 10,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 9,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                        <span
+                          style={{
+                            width: 7,
+                            height: 7,
+                            borderRadius: "50%",
+                            backgroundColor: "#a3be8c",
+                            flexShrink: 0,
+                          }}
+                        />
+                        <span style={{ fontSize: 12, fontWeight: 600, color: "#F1EEF6" }}>
+                          Signed in
+                        </span>
+                      </div>
+                      {aiStatus.tierName && (
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            padding: "1px 7px",
+                            borderRadius: 999,
+                            backgroundColor: "#261E2F",
+                            border: "1px solid #3E2F4E",
+                            color: "#D8C2DE",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {aiStatus.tierName}
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      style={{
+                        fontSize: 11.5,
+                        color: "#A8A2B2",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        paddingBottom: 6,
+                        borderBottom: "1px solid #26212E",
+                      }}
+                    >
+                      {aiStatus.accountEmail || "Google Antigravity Account"}
+                    </div>
+
+                    {aiStatus.tierUpgradeUri && (
+                      <button
+                        type="button"
+                        onClick={() => api.aiOpenExternalUrl(aiStatus.tierUpgradeUri!).catch(() => {})}
+                        className="folium-focus-ring"
+                        style={{
+                          width: "100%",
+                          height: 28,
+                          padding: "0 10px",
+                          borderRadius: 6,
+                          border: "1px solid #3E2F4E",
+                          backgroundColor: "#221A2B",
+                          color: "#E4D3EA",
+                          fontSize: 11.5,
+                          fontWeight: 500,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <span>Manage plan</span>
+                        <ExternalLink size={12} />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={signingOut}
+                      onClick={() => void handleSignOut()}
+                      className="folium-focus-ring"
+                      style={{
+                        width: "100%",
+                        height: 29,
+                        padding: "0 10px",
+                        borderRadius: 6,
+                        border: "1px solid #35303C",
+                        backgroundColor: "#1E1D22",
+                        color: "#E6E2EC",
+                        fontSize: 11.5,
+                        fontWeight: 500,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: 6,
+                        cursor: signingOut ? "wait" : "pointer",
+                      }}
+                    >
+                      {signingOut ? <Loader2 size={12} className="lucide-spin" /> : <LogOut size={12} />}
+                      {signingOut ? "Signing Out..." : "Sign Out"}
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Saved Chat History Popover */}

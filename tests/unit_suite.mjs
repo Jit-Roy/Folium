@@ -28,7 +28,7 @@ try {
     planBlockEdit,
     stripDangerousRawHtmlAndRemoteImages,
   } = await vite.ssrLoadModule("/src/lib/aiBlockEdit.ts");
-  const { transitionAiTabState } = await vite.ssrLoadModule("/src/lib/aiStateMachine.ts");
+  const { createDefaultAiStatus, transitionAiTabState } = await vite.ssrLoadModule("/src/lib/aiStateMachine.ts");
 
   test("markdownHighlight: lossless 1:1 reconstruction & all 19 roles covered", () => {
     const sample = [
@@ -385,6 +385,11 @@ try {
     assert.equal(s, "ready");
     s = transitionAiTabState(s, { type: "REMOVED" });
     assert.equal(s, "not_installed");
+
+    const def = createDefaultAiStatus();
+    assert.equal(def.authUrl, null);
+    assert.equal(def.authAwaitingCode, false);
+    assert.equal(def.accountEmail, null);
   });
 
   let passed = 0;

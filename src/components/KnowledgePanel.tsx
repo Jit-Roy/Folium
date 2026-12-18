@@ -58,7 +58,11 @@ interface KnowledgePanelProps {
   initialRefUrl?: string;
   initialRefTabsJson?: string;
   initialRefActiveTabId?: string;
+  initialAiChatId?: string;
+  initialAiChatScrollJson?: string;
+  appHydrated?: boolean;
   onPersistState?: (patch: Record<string, string>) => void;
+  onRegisterFlushHandler?: (fn: () => Promise<void>) => () => void;
   aiStatus: AiStatusSnapshot;
   aiInitializing?: boolean;
   onAiStatusChange: (next: AiStatusSnapshot) => void;
@@ -238,7 +242,11 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
   initialRefUrl = "",
   initialRefTabsJson = "",
   initialRefActiveTabId = "",
+  initialAiChatId = "",
+  initialAiChatScrollJson = "",
+  appHydrated = false,
   onPersistState,
+  onRegisterFlushHandler,
   aiStatus,
   aiInitializing,
   onAiStatusChange,
@@ -1022,7 +1030,12 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
         }}
       >
         <AntigravityPanel
-          visible={activeTab === "ANTIGRAVITY"}
+          visible={visible && activeTab === "ANTIGRAVITY"}
+          initialAiChatId={initialAiChatId}
+          initialAiChatScrollJson={initialAiChatScrollJson}
+          appHydrated={appHydrated}
+          onPersistState={onPersistState}
+          onRegisterFlushHandler={onRegisterFlushHandler}
           aiStatus={aiStatus}
           aiInitializing={aiInitializing}
           onAiStatusChange={onAiStatusChange}

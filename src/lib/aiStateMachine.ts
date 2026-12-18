@@ -30,6 +30,9 @@ export interface AiStatusSnapshot {
   authenticated: boolean;
   working: boolean;
   authenticating: boolean;
+  authUrl?: string | null;
+  authAwaitingCode?: boolean;
+  accountEmail?: string | null;
   tierName: string | null;
   tierId?: string | null;
   tierUpgradeUri?: string | null;
@@ -101,6 +104,9 @@ export function createDefaultAiStatus(): AiStatusSnapshot {
     authenticated: false,
     working: false,
     authenticating: false,
+    authUrl: null,
+    authAwaitingCode: false,
+    accountEmail: null,
     tierName: null,
     tierId: null,
     tierUpgradeUri: null,

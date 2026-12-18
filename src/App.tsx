@@ -1726,7 +1726,11 @@ export const App: React.FC = () => {
           initialRefUrl={initialAppState["ref_browser_url"] || ""}
           initialRefTabsJson={initialAppState["ref_browser_tabs"] || ""}
           initialRefActiveTabId={initialAppState["ref_browser_active_tab_id"] || ""}
+          initialAiChatId={initialAppState["active_ai_chat_id"] || ""}
+          initialAiChatScrollJson={initialAppState["ai_chat_scroll_positions"] || ""}
+          appHydrated={hydrated}
           onPersistState={persistState}
+          onRegisterFlushHandler={registerFlush}
           aiStatus={aiStatus}
           aiInitializing={aiInitializing}
           onAiStatusChange={setAiStatus}

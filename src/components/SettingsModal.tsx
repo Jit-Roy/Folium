@@ -38,6 +38,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [section, setSection] = useState<SettingsSection>("appearance");
   const [copiedPath, setCopiedPath] = useState(false);
   const [consentOpen, setConsentOpen] = useState(false);
+  const [aiCodeInput, setAiCodeInput] = useState("");
+  const [aiCodeBusy, setAiCodeBusy] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiMessage, setAiMessage] = useState<string | null>(null);
 
@@ -90,6 +92,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleAiSignIn = async () => {
     setAiBusy(true);
     setAiMessage(null);
+    setAiCodeInput("");
     try {
       const next = await api.aiAuthenticate("oauth-personal");
       onAiStatusChange(next);
@@ -97,6 +100,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setAiMessage(String(err));
     } finally {
       setAiBusy(false);
+    }
+  };
+
+  const handleAiSubmitCode = async () => {
+    if (!aiCodeInput.trim() || aiCodeBusy) return;
+    setAiCodeBusy(true);
+    setAiMessage(null);
+    try {
+      const next = await api.aiSubmitAuthCode(aiCodeInput.trim());
+      onAiStatusChange(next);
+      if (next.authenticated) {
+        setAiCodeInput("");
+      } else if (next.error) {
+        setAiMessage(next.error);
+      }
+    } catch (err) {
+      setAiMessage(String(err));
+    } finally {
+      setAiCodeBusy(false);
     }
   };
 
@@ -341,6 +363,93 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         {aiStatus.binaryPath}
                       </div>
+                    </div>
+                  </div>
+                )}
+
+                {aiStatus.error && !aiMessage && (
+                  <div
+                    style={{
+                      marginBottom: 12,
+                      padding: "8px 12px",
+                      borderRadius: 6,
+                      backgroundColor: "rgba(191,97,106,0.12)",
+                      border: "1px solid rgba(191,97,106,0.4)",
+                      color: "#e8929a",
+                      fontSize: 12,
+                    }}
+                  >
+                    {aiStatus.error}
+                  </div>
+                )}
+
+                {aiStatus.accountEmail && (
+                  <div style={settingRowStyle}>
+                    <div>
+                      <div style={rowLabelStyle}>Account</div>
+                      <div style={rowSubStyle}>{aiStatus.accountEmail}</div>
+                    </div>
+                  </div>
+                )}
+
+                {aiStatus.authenticating && aiStatus.authAwaitingCode && (
+                  <div
+                    style={{
+                      marginBottom: 12,
+                      padding: "10px 12px",
+                      borderRadius: 6,
+                      backgroundColor: "#18151D",
+                      border: "1px solid #352743",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ fontSize: 12, color: "#D8C2DE" }}>
+                      Complete Google sign-in in your browser, then paste the authorization code or callback URL:
+                    </div>
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      <input
+                        type="text"
+                        aria-label="Google authorization code"
+                        placeholder="Paste authorization code or URL..."
+                        value={aiCodeInput}
+                        onChange={(e) => setAiCodeInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void handleAiSubmitCode();
+                          }
+                        }}
+                        disabled={aiCodeBusy}
+                        style={{
+                          flex: 1,
+                          height: 30,
+                          padding: "0 10px",
+                          borderRadius: 5,
+                          border: "1px solid #352743",
+                          backgroundColor: "#111014",
+                          color: "#FFFFFF",
+                          fontSize: 12,
+                          outline: "none",
+                        }}
+                      />
+                      <button
+                        type="button"
+                        disabled={!aiCodeInput.trim() || aiCodeBusy}
+                        onClick={() => void handleAiSubmitCode()}
+                        style={aiPrimaryBtnStyle}
+                      >
+                        {aiCodeBusy ? "Verifying..." : "Complete Sign In"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={aiCodeBusy}
+                        onClick={() => api.aiCancelAuth().catch(() => {})}
+                        style={aiSecondaryBtnStyle}
+                      >
+                        Cancel
+                      </button>
                     </div>
                   </div>
                 )}

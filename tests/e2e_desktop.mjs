@@ -1419,6 +1419,374 @@ public class E2eCaptionLagCheck {
     JSON.stringify(scopeAndMoveCheck),
   );
 
+  // 16. Antigravity Account menu Sign Out -> Sign in with Google OAuth code flow -> Ready
+  const authFlowCheck = JSON.parse(
+    await evalJs(`(async () => {
+      const baseReady = {
+        providerId: "antigravity",
+        providerName: "Google Antigravity",
+        installState: "ready",
+        binarySource: "managed",
+        binaryPath: "C:\\\\agy.exe",
+        pathAvailable: null,
+        installedVersion: "1.6.0",
+        latestVersion: "1.6.0",
+        updateAvailable: false,
+        authenticated: true,
+        working: false,
+        authenticating: false,
+        authUrl: null,
+        authAwaitingCode: false,
+        accountEmail: "royjit0506@gmail.com",
+        tierName: "Free",
+        tierId: "free-tier",
+        tierUpgradeUri: "https://antigravity.google/g1-upgrade",
+        modelName: "Gemini 4 Hydrogen",
+        currentModelId: "gemini-4-hydrogen-medium",
+        currentBaseModelId: "gemini-4-hydrogen",
+        availableModels: [{ modelId: "gemini-4-hydrogen-medium", name: "Gemini 4 Hydrogen (Medium)" }],
+        baseModels: [{ modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" }],
+        thoughtLevel: "medium",
+        thoughtLevelOptions: [{ value: "medium", name: "Medium" }],
+        sessionId: "e2e-auth-session",
+        error: null,
+        termsUrl: "https://antigravity.google/terms",
+        consentAccepted: true,
+      };
+
+      const calls = [];
+      window.__FOLIUM_AI_TEST_INVOKE__ = async (cmd, args) => {
+        if (cmd === "ai_sign_out") {
+          calls.push("ai_sign_out");
+          return {
+            ...baseReady,
+            installState: "needs_sign_in",
+            authenticated: false,
+            sessionId: null,
+            accountEmail: null,
+            tierName: null,
+            tierId: null,
+            tierUpgradeUri: null,
+          };
+        }
+        if (cmd === "ai_authenticate") {
+          calls.push("ai_authenticate");
+          return {
+            ...baseReady,
+            installState: "needs_sign_in",
+            authenticated: false,
+            authenticating: true,
+            authAwaitingCode: true,
+            authUrl: "https://accounts.google.com/o/oauth2/auth?client_id=test&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback",
+            sessionId: null,
+            accountEmail: null,
+          };
+        }
+        if (cmd === "ai_submit_auth_code") {
+          calls.push("ai_submit_auth_code:" + (args?.code || ""));
+          return { ...baseReady, accountEmail: "signed.in@gmail.com" };
+        }
+        if (cmd === "ai_open_external_url") {
+          calls.push("ai_open_external_url");
+          return null;
+        }
+        return null;
+      };
+
+      try {
+        await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", { event: "ai://status-changed", payload: baseReady });
+        await new Promise(r => setTimeout(r, 150));
+
+        const panel = document.getElementById("folium-right-panel-antigravity");
+        const acctBtn = panel?.querySelector("button[aria-label='Antigravity account']");
+        acctBtn?.click();
+        await new Promise(r => setTimeout(r, 120));
+
+        const acctDlg = panel?.querySelector("[role='dialog'][aria-label='Antigravity account details']");
+        const acctHasEmail = (acctDlg?.textContent || "").includes("royjit0506@gmail.com");
+        const signOutBtn = Array.from(acctDlg?.querySelectorAll("button") || []).find(b => (b.textContent || "").includes("Sign Out"));
+        signOutBtn?.click();
+        await new Promise(r => setTimeout(r, 150));
+
+        const signInText = panel?.textContent || "";
+        const inNeedsSignIn = signInText.includes("Sign in to Google Antigravity");
+        const signInBtn = Array.from(panel?.querySelectorAll("button") || []).find(b => (b.textContent || "").includes("Sign in with Google"));
+        signInBtn?.click();
+        await new Promise(r => setTimeout(r, 150));
+
+        const codeInput = panel?.querySelector("input[aria-label='Google authorization code or callback URL']");
+        const openBrowserAgainVisible = Boolean(Array.from(panel?.querySelectorAll("button") || []).find(b => (b.textContent || "").includes("Open browser again")));
+        if (codeInput) {
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+          setter.call(codeInput, "https://antigravity.google/oauth-callback?code=4/test-auth-code");
+          codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+          await new Promise(r => setTimeout(r, 60));
+        }
+        const completeBtn = Array.from(panel?.querySelectorAll("button") || []).find(b => (b.textContent || "").includes("Complete Sign In"));
+        completeBtn?.click();
+        await new Promise(r => setTimeout(r, 150));
+
+        const readyAgain = Boolean(panel?.querySelector("textarea[aria-label='Antigravity prompt input']"));
+        return JSON.stringify({
+          acctHasEmail,
+          inNeedsSignIn,
+          hasCodeInput: Boolean(codeInput),
+          openBrowserAgainVisible,
+          readyAgain,
+          calls,
+        });
+      } finally {
+        delete window.__FOLIUM_AI_TEST_INVOKE__;
+      }
+    })()`),
+  );
+
+  record(
+    "16. Antigravity Account Sign Out -> Sign in with Google OAuth code flow -> Ready",
+    authFlowCheck.acctHasEmail &&
+      authFlowCheck.inNeedsSignIn &&
+      authFlowCheck.hasCodeInput &&
+      authFlowCheck.openBrowserAgainVisible &&
+      authFlowCheck.readyAgain &&
+      authFlowCheck.calls.includes("ai_sign_out") &&
+      authFlowCheck.calls.includes("ai_authenticate") &&
+      authFlowCheck.calls.some(c => c.startsWith("ai_submit_auth_code:")),
+    JSON.stringify(authFlowCheck),
+  );
+
+  // 17. Replaced QA card shows red deletion styling, and active AI chat restores after app reopen
+  const qaDiffAndPersistCheck = JSON.parse(
+    await evalJs(`(async () => {
+      // Create "History Diff Quiz" via MCP create_note inside current scope (refreshes sidebar tree!)
+      const origQaMd = "### Q: Original history MCQ?\\n\\n- (A) Iron\\n- (B) Copper\\n\\n**Answer:**\\n\\n(B) Copper";
+      await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+        event: "ai://mcp-tool-call",
+        payload: {
+          requestId: "e2e-create-qa-quiz",
+          toolName: "create_note",
+          arguments: {
+            title: "History Diff Quiz",
+            questions_markdown: origQaMd,
+          },
+        },
+      });
+      await new Promise(r => setTimeout(r, 400));
+
+      const treeAfterCreate = await window.__TAURI_INTERNALS__.invoke("list_topics_tree");
+      const quizNode = (treeAfterCreate.topics || []).find(t => t.name === "History Diff Quiz" && !t.is_module);
+      const quizId = quizNode?.id;
+      const titleSpan = Array.from(document.querySelectorAll("[draggable] span")).find(
+        s => s.textContent?.trim() === "History Diff Quiz" && s.getBoundingClientRect().left < 360
+      );
+      titleSpan?.click();
+      await new Promise(r => setTimeout(r, 350));
+      const qTab = Array.from(document.querySelectorAll("button")).find(b => {
+        const lbl = (b.getAttribute("title") || b.getAttribute("aria-label") || b.textContent || "").trim();
+        return lbl === "QUESTIONS" || lbl.startsWith("QUESTIONS");
+      });
+      qTab?.click();
+      await new Promise(r => setTimeout(r, 300));
+
+      // Switch to Split Screen so both Canvas Preview and Raw Markdown Editor are mounted cleanly
+      const splitBtn = document.querySelector("button[title*='Split Screen']");
+      splitBtn?.click();
+      await new Promise(r => setTimeout(r, 200));
+      const ta = document.querySelector("textarea[aria-label='Raw Markdown Editor']");
+      const md = ta ? ta.value : "";
+      const hashBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(md));
+      const baseHash = Array.from(new Uint8Array(hashBuf)).map(b => b.toString(16).padStart(2, "0")).join("");
+
+      // Make sure Antigravity is ready, then stage a replacement over the QA card
+      const readyPayload = {
+        providerId: "antigravity",
+        providerName: "Google Antigravity",
+        installState: "ready",
+        binarySource: "managed",
+        binaryPath: "C:\\\\agy.exe",
+        pathAvailable: null,
+        installedVersion: "1.6.0",
+        latestVersion: "1.6.0",
+        updateAvailable: false,
+        authenticated: true,
+        working: false,
+        authenticating: false,
+        authUrl: null,
+        authAwaitingCode: false,
+        accountEmail: "royjit0506@gmail.com",
+        tierName: "Free",
+        tierId: "free-tier",
+        tierUpgradeUri: null,
+        modelName: "Gemini 4 Hydrogen",
+        currentModelId: "gemini-4-hydrogen-medium",
+        currentBaseModelId: "gemini-4-hydrogen",
+        availableModels: [{ modelId: "gemini-4-hydrogen-medium", name: "Gemini 4 Hydrogen (Medium)" }],
+        baseModels: [{ modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" }],
+        thoughtLevel: "medium",
+        thoughtLevelOptions: [{ value: "medium", name: "Medium" }],
+        sessionId: "e2e-qa-persist",
+        error: null,
+        termsUrl: "https://antigravity.google/terms",
+        consentAccepted: true,
+      };
+      await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", { event: "ai://status-changed", payload: readyPayload });
+      await new Promise(r => setTimeout(r, 120));
+
+      await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+        event: "ai://mcp-tool-call",
+        payload: {
+          requestId: "e2e-qa-replace",
+          toolName: "edit_note",
+          arguments: {
+            id: quizId,
+            section: "QUESTIONS",
+            old_str: md.trim(),
+            new_str: "### Q: Replacement MCQ?\\n\\n- (A) Copper\\n\\n**Answer:** (A) Copper",
+            base_hash: baseHash,
+            summary: "Replace QA card",
+          },
+        },
+      });
+      await new Promise(r => setTimeout(r, 350));
+
+      const removedCard = document.querySelector(".ProseMirror .folium-qa-card.folium-ai-diff-removed-block");
+      const removedQuestion = removedCard?.querySelector(".folium-qa-question");
+      const qBg = removedQuestion ? getComputedStyle(removedQuestion).backgroundColor : "";
+      const parseRgb = (s) => (s.match(/\\d+/g) || []).map(Number);
+      const qRgb = parseRgb(qBg);
+      const qaCardRedOk = Boolean(removedCard && qRgb.length >= 3 && qRgb[0] > qRgb[1] + 20 && qRgb[0] > qRgb[2] + 20);
+      const hasGreenReplacement = Boolean(document.querySelector(".ProseMirror .folium-ai-inline-review"));
+
+      // Reject staged edit before chat persistence check
+      const rejectBtn = document.querySelector(".ProseMirror [data-ai-inline-reject]");
+      rejectBtn?.click();
+      await new Promise(r => setTimeout(r, 150));
+
+      // Save a long multi-turn chat, select it, scroll to a mid-chat offset, and verify persistence
+      const longChatMessages = [
+        { id: "p-u1", role: "user", text: "Keep this chat open after reload" },
+        ...Array.from({ length: 10 }, (_, idx) => ([
+          {
+            id: "p-u-fill-" + idx,
+            role: "user",
+            text: "Question " + (idx + 1) + ": Explain wave optics, interference fringes, and path difference in detail.",
+          },
+          {
+            id: "p-a-fill-" + idx,
+            role: "assistant",
+            text: "Answer " + (idx + 1) + ": Constructive interference occurs when path difference equals $m\\\\lambda$, whereas destructive interference occurs at $(m + \\\\tfrac{1}{2})\\\\lambda$. Double-slit spacing depends directly on screen distance $D$ and wavelength $\\\\lambda$.",
+            streaming: false,
+          },
+        ])).flat(),
+        { id: "p-a-last", role: "assistant", text: "Restored assistant answer for Optics.", streaming: false },
+      ];
+      await window.__TAURI_INTERNALS__.invoke("ai_save_chat", {
+        chat: {
+          id: "e2e-persist-chat-1",
+          title: "Persistent Optics Session",
+          scopeModuleId: null,
+          scopeLabel: "Optics",
+          acpSessionId: "e2e-qa-persist",
+          messagesJson: JSON.stringify(longChatMessages),
+          proposalsJson: "[]",
+          messageCount: longChatMessages.length,
+        },
+      });
+      const histBtn = document.querySelector("#folium-right-panel-antigravity button[aria-label='Chat history']");
+      histBtn?.click();
+      await new Promise(r => setTimeout(r, 220));
+      const dlg = document.querySelector("#folium-right-panel-antigravity [role='dialog'][aria-label='Saved chats']");
+      const row = Array.from(dlg?.querySelectorAll("div") || [])
+        .find(d => (d.textContent || "").includes("Persistent Optics Session") && d.style.cursor === "pointer");
+      row?.click();
+      await new Promise(r => setTimeout(r, 350));
+
+      const chatList = Array.from(document.querySelectorAll("#folium-right-panel-antigravity div"))
+        .find(el => getComputedStyle(el).overflowY === "auto" && el.scrollHeight > el.clientHeight + 100);
+      const maxScroll = chatList ? chatList.scrollHeight - chatList.clientHeight : 0;
+      const targetScrollTop = maxScroll > 120 ? Math.round(maxScroll * 0.45) : 0;
+      if (chatList && targetScrollTop > 0) {
+        chatList.scrollTop = targetScrollTop;
+        chatList.dispatchEvent(new Event("scroll"));
+      }
+      await new Promise(r => setTimeout(r, 350));
+
+      const appStateAfterSelect = await window.__TAURI_INTERNALS__.invoke("get_all_app_state");
+      return JSON.stringify({
+        qaCardRedOk,
+        qBg,
+        hasGreenReplacement,
+        savedActiveChatId: appStateAfterSelect?.active_ai_chat_id || "",
+        targetScrollTop,
+        maxScroll,
+        hasScrollState: Boolean(appStateAfterSelect?.ai_chat_scroll_positions?.includes("e2e-persist-chat-1")),
+      });
+    })()`),
+  );
+
+  // Simulate closing and reopening the app via full WebView reload, then verify restored chat & exact scroll position!
+  await evalJs(`(() => { window.location.reload(); return "reloading"; })()`);
+  await new Promise((r) => setTimeout(r, 1400));
+
+  const reopenChatCheck = JSON.parse(
+    await evalJs(`(async () => {
+      const readyPayload = {
+        providerId: "antigravity",
+        providerName: "Google Antigravity",
+        installState: "ready",
+        binarySource: "managed",
+        binaryPath: "C:\\\\agy.exe",
+        pathAvailable: null,
+        installedVersion: "1.6.0",
+        latestVersion: "1.6.0",
+        updateAvailable: false,
+        authenticated: true,
+        working: false,
+        authenticating: false,
+        authUrl: null,
+        authAwaitingCode: false,
+        accountEmail: "royjit0506@gmail.com",
+        tierName: "Free",
+        tierId: "free-tier",
+        tierUpgradeUri: null,
+        modelName: "Gemini 4 Hydrogen",
+        currentModelId: "gemini-4-hydrogen-medium",
+        currentBaseModelId: "gemini-4-hydrogen",
+        availableModels: [{ modelId: "gemini-4-hydrogen-medium", name: "Gemini 4 Hydrogen (Medium)" }],
+        baseModels: [{ modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" }],
+        thoughtLevel: "medium",
+        thoughtLevelOptions: [{ value: "medium", name: "Medium" }],
+        sessionId: "e2e-qa-persist-reopen",
+        error: null,
+        termsUrl: "https://antigravity.google/terms",
+        consentAccepted: true,
+      };
+      await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", { event: "ai://status-changed", payload: readyPayload });
+      await new Promise(r => setTimeout(r, 420));
+      const panelText = document.getElementById("folium-right-panel-antigravity")?.textContent || "";
+      const restoredList = Array.from(document.querySelectorAll("#folium-right-panel-antigravity div"))
+        .find(el => getComputedStyle(el).overflowY === "auto" && el.scrollHeight > el.clientHeight + 100);
+      return JSON.stringify({
+        restoredUserMsg: panelText.includes("Keep this chat open after reload"),
+        restoredAssistantMsg: panelText.includes("Restored assistant answer for Optics."),
+        restoredScrollTop: restoredList ? Math.round(restoredList.scrollTop) : -1,
+        restoredMaxScroll: restoredList ? Math.round(restoredList.scrollHeight - restoredList.clientHeight) : -1,
+      });
+    })()`),
+  );
+
+  record(
+    "17. Replaced QA card shows red deletion styling & active AI chat restores exact scroll position on reopen",
+    qaDiffAndPersistCheck.qaCardRedOk &&
+      qaDiffAndPersistCheck.hasGreenReplacement &&
+      qaDiffAndPersistCheck.savedActiveChatId === "e2e-persist-chat-1" &&
+      qaDiffAndPersistCheck.hasScrollState &&
+      qaDiffAndPersistCheck.targetScrollTop > 50 &&
+      reopenChatCheck.restoredUserMsg &&
+      reopenChatCheck.restoredAssistantMsg &&
+      Math.abs(reopenChatCheck.restoredScrollTop - qaDiffAndPersistCheck.targetScrollTop) <= 4,
+    JSON.stringify({ qaDiffAndPersistCheck, reopenChatCheck }),
+  );
+
   const failed = results.filter((r) => !r.pass);
   console.log(`\nE2E SUMMARY: ${results.length - failed.length}/${results.length} passed`);
   if (failed.length > 0) process.exitCode = 1;

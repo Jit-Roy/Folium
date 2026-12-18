@@ -3,7 +3,7 @@ pub mod installer;
 pub mod mcp;
 
 use crate::db::DbState;
-use acp::{ensure_empty_acp_cwd, AcpClient, AcpEventCallback, AcpUiEvent};
+use acp::{ensure_empty_acp_cwd, AcpClient, AcpEventCallback, AcpLoginProcess, AcpUiEvent};
 use installer::{
     ai_root_dir, binary_filename, current_platform, delete_managed_binaries,
     download_and_install_agy, fetch_latest_manifest, find_agy_on_path, managed_binaries_dir,
@@ -98,6 +98,9 @@ pub struct AiStatusDto {
     pub authenticated: bool,
     pub working: bool,
     pub authenticating: bool,
+    pub auth_url: Option<String>,
+    pub auth_awaiting_code: bool,
+    pub account_email: Option<String>,
     pub tier_name: Option<String>,
     pub tier_id: Option<String>,
     pub tier_upgrade_uri: Option<String>,
@@ -154,6 +157,11 @@ pub trait AiProvider: Send + Sync {
         app: &'a AppHandle,
         method_id: String,
     ) -> BoxAiFuture<'a, Result<AiStatusDto, String>>;
+    fn submit_auth_code<'a>(
+        &'a self,
+        app: &'a AppHandle,
+        code: String,
+    ) -> BoxAiFuture<'a, Result<AiStatusDto, String>>;
     fn cancel_auth<'a>(&'a self, app: &'a AppHandle) -> BoxAiFuture<'a, Result<(), String>>;
     fn start_new_session<'a>(&'a self, app: &'a AppHandle) -> BoxAiFuture<'a, Result<AiStatusDto, String>>;
     fn send_prompt<'a>(
@@ -206,11 +214,15 @@ impl McpToolExecutor for FrontendMcpExecutor {
 #[derive(Default)]
 struct AntigravityRuntime {
     acp: Option<Arc<AcpClient>>,
+    login_proc: Option<Arc<AcpLoginProcess>>,
     mcp_server: Option<McpHttpServer>,
     session_id: Option<String>,
     needs_sign_in: bool,
     authenticated: bool,
     authenticating: bool,
+    auth_url: Option<String>,
+    auth_awaiting_code: bool,
+    account_email: Option<String>,
     working: bool,
     downloading: bool,
     tier_name: Option<String>,
@@ -594,6 +606,9 @@ impl AntigravityProvider {
             authenticated: rt.authenticated,
             working: rt.working,
             authenticating: rt.authenticating,
+            auth_url: rt.auth_url.clone(),
+            auth_awaiting_code: rt.auth_awaiting_code,
+            account_email: rt.account_email.clone(),
             tier_name: rt.tier_name.clone(),
             tier_id: rt.tier_id.clone(),
             tier_upgrade_uri: rt.tier_upgrade_uri.clone(),
@@ -767,14 +782,14 @@ impl AiProvider for AntigravityProvider {
                 version_opt.as_deref(),
             );
             if resolved.path.is_some() {
-                let is_downloading = {
+                let busy = {
                     let mut rt = self.runtime.lock().await;
-                    if !rt.downloading {
+                    if !rt.downloading && !rt.authenticating {
                         rt.last_error = None;
                     }
-                    rt.downloading
+                    rt.downloading || rt.authenticating
                 };
-                if !is_downloading {
+                if !busy {
                     if let Err(err) = self.ensure_connected_and_session(app, false).await {
                         let mut rt = self.runtime.lock().await;
                         rt.last_error = Some(err);
@@ -788,71 +803,211 @@ impl AiProvider for AntigravityProvider {
     fn authenticate<'a>(
         &'a self,
         app: &'a AppHandle,
-        method_id: String,
+        _method_id: String,
     ) -> BoxAiFuture<'a, Result<AiStatusDto, String>> {
         Box::pin(async move {
             self.auth_cancel.store(false, Ordering::SeqCst);
-            {
+            let old_login = {
                 let mut rt = self.runtime.lock().await;
                 rt.authenticating = true;
+                rt.auth_url = None;
+                rt.auth_awaiting_code = false;
                 rt.last_error = None;
+                rt.login_proc.take()
+            };
+            if let Some(lp) = old_login {
+                lp.kill().await;
             }
             let _ = app.emit_to("main", "ai://status-changed", self.snapshot_status(app).await);
 
-            // Ensure ACP binary process is spawned & initialized before authenticate
+            // Check first whether credentials/unified session already authenticate cleanly.
             if let Err(err) = self.ensure_connected_and_session(app, false).await {
                 let mut rt = self.runtime.lock().await;
                 rt.authenticating = false;
                 rt.last_error = Some(err);
-                return Ok(self.snapshot_status(app).await);
+                let status = self.snapshot_status(app).await;
+                let _ = app.emit_to("main", "ai://status-changed", &status);
+                return Ok(status);
             }
 
-            let needs_auth = {
+            let already_ready = {
                 let rt = self.runtime.lock().await;
-                rt.needs_sign_in || !rt.authenticated
+                rt.authenticated && !rt.needs_sign_in
             };
-            if needs_auth {
-                let client_opt = { self.runtime.lock().await.acp.clone() };
-                let Some(client) = client_opt else {
+            if already_ready {
+                {
                     let mut rt = self.runtime.lock().await;
                     rt.authenticating = false;
-                    rt.last_error = Some("Antigravity process could not start".into());
-                    return Ok(self.snapshot_status(app).await);
-                };
+                }
+                let status = self.snapshot_status(app).await;
+                let _ = app.emit_to("main", "ai://status-changed", &status);
+                return Ok(status);
+            }
 
-                let method = if method_id.trim().is_empty() {
-                    "oauth-personal".to_string()
-                } else {
-                    method_id
-                };
-                match client
-                    .request("authenticate", json!({ "methodId": method }))
-                    .await
-                {
-                    Ok(_) => {
-                        let mut rt = self.runtime.lock().await;
-                        rt.needs_sign_in = false;
-                    }
-                    Err(e) => {
-                        let cancelled = self.auth_cancel.load(Ordering::SeqCst);
+            // Close unauthenticated ACP stdio process before starting `agy acp --login`.
+            let stale_acp = { self.runtime.lock().await.acp.take() };
+            if let Some(c) = stale_acp {
+                c.kill().await;
+            }
+
+            let (mode, path_opt, version_opt, _) = self.read_install_prefs(app);
+            let resolved = resolve_binary_state(
+                &self.appdata_dir,
+                mode.as_deref(),
+                path_opt.as_deref(),
+                version_opt.as_deref(),
+            );
+            let Some(binary_path) = resolved.path else {
+                let mut rt = self.runtime.lock().await;
+                rt.authenticating = false;
+                rt.last_error = Some("Antigravity CLI is not installed".into());
+                let status = self.snapshot_status(app).await;
+                let _ = app.emit_to("main", "ai://status-changed", &status);
+                return Ok(status);
+            };
+            let empty_cwd = match ensure_empty_acp_cwd(&self.appdata_dir) {
+                Ok(p) => p,
+                Err(e) => {
+                    let mut rt = self.runtime.lock().await;
+                    rt.authenticating = false;
+                    rt.last_error = Some(e);
+                    let status = self.snapshot_status(app).await;
+                    let _ = app.emit_to("main", "ai://status-changed", &status);
+                    return Ok(status);
+                }
+            };
+
+            match AcpLoginProcess::start(&binary_path, &empty_cwd).await {
+                Ok(started) => {
+                    if self.auth_cancel.load(Ordering::SeqCst) {
+                        started.process.kill().await;
                         let mut rt = self.runtime.lock().await;
                         rt.authenticating = false;
-                        if !cancelled {
-                            rt.last_error = Some(e.message);
-                        }
-                        return Ok(self.snapshot_status(app).await);
+                        rt.auth_url = None;
+                        rt.auth_awaiting_code = false;
+                        let status = self.snapshot_status(app).await;
+                        let _ = app.emit_to("main", "ai://status-changed", &status);
+                        return Ok(status);
                     }
+                    if started.already_unified_active {
+                        if let Err(e) = self.ensure_connected_and_session(app, true).await {
+                            let mut rt = self.runtime.lock().await;
+                            rt.authenticating = false;
+                            rt.last_error = Some(e);
+                        } else {
+                            let mut rt = self.runtime.lock().await;
+                            rt.authenticating = false;
+                        }
+                        let status = self.snapshot_status(app).await;
+                        let _ = app.emit_to("main", "ai://status-changed", &status);
+                        return Ok(status);
+                    }
+                    if let Some(url) = started.auth_url {
+                        {
+                            let mut rt = self.runtime.lock().await;
+                            rt.login_proc = Some(started.process);
+                            rt.auth_url = Some(url.clone());
+                            rt.auth_awaiting_code = true;
+                            rt.needs_sign_in = true;
+                            rt.last_error = None;
+                        }
+                        #[allow(deprecated)]
+                        let _ = app.shell().open(&url, None);
+                    } else {
+                        started.process.kill().await;
+                        let mut rt = self.runtime.lock().await;
+                        rt.authenticating = false;
+                        rt.auth_url = None;
+                        rt.auth_awaiting_code = false;
+                        rt.needs_sign_in = true;
+                        rt.last_error = Some(
+                            started
+                                .early_error
+                                .unwrap_or_else(|| "Could not obtain Google sign-in URL".into()),
+                        );
+                    }
+                }
+                Err(e) => {
+                    let mut rt = self.runtime.lock().await;
+                    rt.authenticating = false;
+                    rt.auth_url = None;
+                    rt.auth_awaiting_code = false;
+                    rt.needs_sign_in = true;
+                    rt.last_error = Some(e);
                 }
             }
 
-            if let Err(e) = self.ensure_connected_and_session(app, true).await {
+            let status = self.snapshot_status(app).await;
+            let _ = app.emit_to("main", "ai://status-changed", &status);
+            Ok(status)
+        })
+    }
+
+    fn submit_auth_code<'a>(
+        &'a self,
+        app: &'a AppHandle,
+        code: String,
+    ) -> BoxAiFuture<'a, Result<AiStatusDto, String>> {
+        Box::pin(async move {
+            let trimmed = code.trim().to_string();
+            if trimmed.is_empty() {
                 let mut rt = self.runtime.lock().await;
-                rt.authenticating = false;
-                rt.last_error = Some(e);
-            } else {
-                let mut rt = self.runtime.lock().await;
-                rt.authenticating = false;
+                rt.last_error =
+                    Some("Paste the authorization code or callback URL from your browser.".into());
+                let status = self.snapshot_status(app).await;
+                let _ = app.emit_to("main", "ai://status-changed", &status);
+                return Ok(status);
             }
+
+            let proc_opt = { self.runtime.lock().await.login_proc.take() };
+            let Some(login_proc) = proc_opt else {
+                let mut rt = self.runtime.lock().await;
+                rt.authenticating = false;
+                rt.auth_url = None;
+                rt.auth_awaiting_code = false;
+                rt.last_error =
+                    Some("Sign-in session expired. Click Sign in with Google again.".into());
+                let status = self.snapshot_status(app).await;
+                let _ = app.emit_to("main", "ai://status-changed", &status);
+                return Ok(status);
+            };
+
+            {
+                let mut rt = self.runtime.lock().await;
+                rt.last_error = None;
+            }
+
+            match login_proc.submit_code(&trimmed).await {
+                Ok(email_opt) => {
+                    {
+                        let mut rt = self.runtime.lock().await;
+                        rt.needs_sign_in = false;
+                        rt.auth_url = None;
+                        rt.auth_awaiting_code = false;
+                        if email_opt.is_some() {
+                            rt.account_email = email_opt;
+                        }
+                    }
+                    if let Err(e) = self.ensure_connected_and_session(app, true).await {
+                        let mut rt = self.runtime.lock().await;
+                        rt.authenticating = false;
+                        rt.last_error = Some(e);
+                    } else {
+                        let mut rt = self.runtime.lock().await;
+                        rt.authenticating = false;
+                        rt.last_error = None;
+                    }
+                }
+                Err(err_msg) => {
+                    let mut rt = self.runtime.lock().await;
+                    rt.authenticating = false;
+                    rt.auth_url = None;
+                    rt.auth_awaiting_code = false;
+                    rt.needs_sign_in = true;
+                    rt.last_error = Some(err_msg);
+                }
+            }
+
             let status = self.snapshot_status(app).await;
             let _ = app.emit_to("main", "ai://status-changed", &status);
             Ok(status)
@@ -862,11 +1017,17 @@ impl AiProvider for AntigravityProvider {
     fn cancel_auth<'a>(&'a self, app: &'a AppHandle) -> BoxAiFuture<'a, Result<(), String>> {
         Box::pin(async move {
             self.auth_cancel.store(true, Ordering::SeqCst);
-            let client_opt = {
+            let (client_opt, login_opt) = {
                 let mut rt = self.runtime.lock().await;
                 rt.authenticating = false;
-                rt.acp.take()
+                rt.auth_url = None;
+                rt.auth_awaiting_code = false;
+                rt.last_error = None;
+                (rt.acp.take(), rt.login_proc.take())
             };
+            if let Some(lp) = login_opt {
+                lp.kill().await;
+            }
             if let Some(c) = client_opt {
                 c.kill().await;
             }
@@ -1053,23 +1214,75 @@ impl AiProvider for AntigravityProvider {
 
     fn sign_out<'a>(&'a self, app: &'a AppHandle) -> BoxAiFuture<'a, Result<AiStatusDto, String>> {
         Box::pin(async move {
-            // ONLY called when user explicitly clicks Sign Out in Settings > AI
-            if let Err(err) = self.ensure_connected_and_session(app, false).await {
-                return Err(err);
+            self.auth_cancel.store(true, Ordering::SeqCst);
+            self.turn_generation.fetch_add(1, Ordering::SeqCst);
+
+            let (existing_client, login_proc) = {
+                let mut rt = self.runtime.lock().await;
+                rt.working = false;
+                rt.authenticating = false;
+                rt.auth_url = None;
+                rt.auth_awaiting_code = false;
+                (rt.acp.take().filter(|c| c.is_alive()), rt.login_proc.take())
+            };
+            if let Some(lp) = login_proc {
+                lp.kill().await;
             }
-            let client_opt = { self.runtime.lock().await.acp.clone() };
+
+            let client_opt = if let Some(c) = existing_client {
+                Some(c)
+            } else {
+                let (mode, path_opt, version_opt, _) = self.read_install_prefs(app);
+                let resolved = resolve_binary_state(
+                    &self.appdata_dir,
+                    mode.as_deref(),
+                    path_opt.as_deref(),
+                    version_opt.as_deref(),
+                );
+                if let Some(binary_path) = resolved.path {
+                    let empty_cwd = ensure_empty_acp_cwd(&self.appdata_dir)?;
+                    let cb = self.build_event_callback(app.clone(), Arc::clone(&self.runtime));
+                    let client = AcpClient::spawn(&binary_path, &empty_cwd, cb)?;
+                    if let Err(e) = client.initialize().await {
+                        client.kill().await;
+                        return Err(format!("Failed initializing Antigravity ACP: {}", e.message));
+                    }
+                    Some(client)
+                } else {
+                    None
+                }
+            };
+
             if let Some(client) = client_opt {
-                let _ = client.request("logout", json!({})).await;
+                if let Err(e) = client.request("logout", json!({})).await {
+                    client.kill().await;
+                    return Err(format!("Failed signing out of Antigravity: {}", e.message));
+                }
                 client.kill().await;
             }
+
             {
                 let mut rt = self.runtime.lock().await;
                 rt.acp = None;
+                rt.login_proc = None;
                 rt.session_id = None;
                 rt.authenticated = false;
                 rt.needs_sign_in = true;
+                rt.authenticating = false;
+                rt.working = false;
+                rt.auth_url = None;
+                rt.auth_awaiting_code = false;
+                rt.account_email = None;
                 rt.tier_name = None;
+                rt.tier_id = None;
+                rt.tier_upgrade_uri = None;
                 rt.model_name = None;
+                rt.current_model_id = None;
+                rt.current_base_model_id = None;
+                rt.available_models.clear();
+                rt.base_models.clear();
+                rt.thought_level = None;
+                rt.thought_level_options.clear();
                 rt.last_error = None;
             }
             let status = self.snapshot_status(app).await;
@@ -1083,10 +1296,13 @@ impl AiProvider for AntigravityProvider {
             if let Some(flag) = self.download_cancel.lock().await.take() {
                 flag.store(true, Ordering::SeqCst);
             }
-            let (client_opt, mcp_opt) = {
+            let (client_opt, login_opt, mcp_opt) = {
                 let mut rt = self.runtime.lock().await;
-                (rt.acp.take(), rt.mcp_server.take())
+                (rt.acp.take(), rt.login_proc.take(), rt.mcp_server.take())
             };
+            if let Some(lp) = login_opt {
+                lp.kill().await;
+            }
             if let Some(c) = client_opt {
                 c.kill().await;
             }
@@ -1541,6 +1757,15 @@ pub async fn ai_authenticate(
         .provider
         .authenticate(&app, method_id.unwrap_or_else(|| "oauth-personal".into()))
         .await
+}
+
+#[tauri::command]
+pub async fn ai_submit_auth_code(
+    app: AppHandle,
+    state: State<'_, AiManagerState>,
+    code: String,
+) -> Result<AiStatusDto, String> {
+    state.provider.submit_auth_code(&app, code).await
 }
 
 #[tauri::command]

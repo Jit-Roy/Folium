@@ -275,6 +275,7 @@ pub fn run() {
             ai::ai_cancel_download,
             ai::ai_check_for_update,
             ai::ai_authenticate,
+            ai::ai_submit_auth_code,
             ai::ai_cancel_auth,
             ai::ai_new_chat,
             ai::ai_send_prompt,
