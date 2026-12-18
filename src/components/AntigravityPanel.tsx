@@ -2371,7 +2371,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
               flex: 1,
               minHeight: 0,
               overflowY: "auto",
-              padding: messages.length === 0 && proposals.length === 0 ? "16px 14px" : "10px 12px",
+              padding: messages.length === 0 && proposals.length === 0 ? "16px 20px" : "12px 20px",
               display: "flex",
               flexDirection: "column",
               gap: 8,
@@ -3106,7 +3106,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
           {/* Bottom Composer Dock: Antigravity "N File(s) With Changes" Bar (t6a) + Unified Input Box */}
           <div
             style={{
-              padding: "6px 12px 12px 12px",
+              padding: "6px 20px 14px 20px",
               backgroundColor: "#000000",
               display: "flex",
               flexDirection: "column",

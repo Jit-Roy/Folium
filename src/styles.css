@@ -1624,8 +1624,8 @@ body,
 .folium-chat-input-box {
   position: relative;
   border-radius: 8px;
-  background-color: #1A1A1A;
-  border: 1px solid #2D2D2D;
+  background-color: #251D2E;
+  border: 1px solid #3C2E4D;
 }
 .folium-chat-input-box--stacked {
   border-top-left-radius: 0;
