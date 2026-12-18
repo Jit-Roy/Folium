@@ -807,6 +807,7 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
             padding: "0 8px",
             flexShrink: 0,
             overflowX: "auto",
+            overflowY: "hidden",
           }}
         >
           <button type="button" onClick={goHome} style={shortcutStyle(activeBrowserTab.url === null)}>

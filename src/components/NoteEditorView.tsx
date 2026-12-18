@@ -573,8 +573,8 @@ export const NoteEditorView: React.FC<Props> = ({
   });
   const [rawMarkdown, setRawMarkdown] = useState("");
   const [loadedKey, setLoadedKey] = useState<string>("");
-  const [rawAreaWidth, setRawAreaWidth] = useState(480);
   const [rawWordWrap, setRawWordWrap] = useState(true);
+  const syncRawMetricsRef = useRef<() => void>(() => {});
   const [saveStatus, setSaveStatus] = useState("Saved");
   const [wordCount, setWordCount] = useState(0);
   const [showFind, setShowFind] = useState(false);
@@ -713,7 +713,6 @@ export const NoteEditorView: React.FC<Props> = ({
 
     if (lastW > 40) {
       applyDirectWidth(lastW);
-      setRawAreaWidth((prev) => (prev === lastW ? prev : lastW));
     }
 
     const obs = new ResizeObserver(() => {
@@ -730,9 +729,10 @@ export const NoteEditorView: React.FC<Props> = ({
         settleTimer = null;
         const w = ta.clientWidth;
         if (w > 40) {
-          setRawAreaWidth((prev) => (prev === w ? prev : w));
+          applyDirectWidth(w);
         }
-      }, 300);
+        syncRawMetricsRef.current();
+      }, 350);
     });
     obs.observe(ta);
     return () => {
@@ -2565,7 +2565,7 @@ ${body}
     [displayedRawMarkdown, viewMode],
   );
 
-  useLayoutEffect(() => {
+  const syncRawMetrics = useCallback(() => {
     const mirror = rawMirrorRef.current;
     if (!mirror || viewMode === "canvas") return;
     const children = Array.from(mirror.children) as HTMLElement[];
@@ -2583,7 +2583,13 @@ ${body}
       }
       return heights;
     });
-  }, [rawLines, rawAreaWidth, viewMode]);
+  }, [rawLines, viewMode]);
+
+  syncRawMetricsRef.current = syncRawMetrics;
+
+  useLayoutEffect(() => {
+    syncRawMetrics();
+  }, [syncRawMetrics, rawWordWrap]);
 
   const acquireScrollLock = useCallback((src: "raw" | "canvas") => {
     scrollLockRef.current.source = src;
@@ -2683,8 +2689,13 @@ ${body}
   useLayoutEffect(() => {
     const ta = rawTextareaRef.current;
     if (!ta || viewMode === "canvas") return;
-    if (ta.clientWidth > 40 && ta.clientWidth !== rawAreaWidth) {
-      setRawAreaWidth(ta.clientWidth);
+    if (ta.clientWidth > 40) {
+      const w = ta.clientWidth;
+      if (rawMirrorRef.current) rawMirrorRef.current.style.width = `${w}px`;
+      if (rawHighlightInnerRef.current) {
+        rawHighlightInnerRef.current.style.minWidth = `${w}px`;
+        if (rawWordWrap) rawHighlightInnerRef.current.style.width = `${w}px`;
+      }
     }
     if (rawHighlightRef.current) {
       rawHighlightRef.current.scrollTop = ta.scrollTop;
@@ -2693,7 +2704,7 @@ ${body}
     if (rawGutterRef.current) {
       rawGutterRef.current.scrollTop = ta.scrollTop;
     }
-  }, [viewMode, isContentReady, loadedKey, displayedRawMarkdown, splitRatio, rawWordWrap, rawAreaWidth]);
+  }, [viewMode, isContentReady, loadedKey, displayedRawMarkdown, splitRatio, rawWordWrap]);
 
   useEffect(() => {
     if (viewMode !== "split" || !isContentReady) return;
@@ -2926,13 +2937,15 @@ ${body}
         }}
       >
         <div
+          data-folium-tab-strip="true"
           style={{
             flex: 1,
             minWidth: 0,
             height: 36,
             display: "flex",
-            alignItems: "center",
+            alignItems: "stretch",
             overflowX: "auto",
+            overflowY: "hidden",
           }}
         >
           {openTabIds.map((id) => {
@@ -2950,7 +2963,6 @@ ${body}
                   display: "flex",
                   alignItems: "center",
                   gap: 6,
-                  height: 36,
                   padding: "0 8px 0 12px",
                   backgroundColor: active ? "#2D2036" : "#121212",
                   borderRight: "1px solid #2a2a2a",
@@ -3957,8 +3969,8 @@ ${body}
                         position: "absolute",
                         top: 0,
                         left: 0,
-                        width: rawWordWrap ? rawAreaWidth : "max-content",
-                        minWidth: rawAreaWidth,
+                        width: rawWordWrap ? "100%" : "max-content",
+                        minWidth: "100%",
                         visibility: "hidden",
                         pointerEvents: "none",
                         zIndex: -1,
@@ -3988,8 +4000,8 @@ ${body}
                         ref={rawHighlightInnerRef}
                         data-wrap={rawWordWrap ? "true" : "false"}
                         style={{
-                          width: rawWordWrap ? rawAreaWidth : "max-content",
-                          minWidth: rawAreaWidth,
+                          width: rawWordWrap ? "100%" : "max-content",
+                          minWidth: "100%",
                           padding: viewMode === "split" ? "16px 18px 120px 12px" : "16px 18px 24px 12px",
                           fontFamily: "'Cascadia Code', Consolas, 'Courier New', monospace",
                           fontSize: 13,

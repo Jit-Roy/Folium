@@ -441,6 +441,8 @@ public class E2eCaptionLagCheck {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+  [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint period);
+  [DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint period);
 
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
@@ -454,9 +456,9 @@ public class E2eCaptionLagCheck {
         g.CopyFromScreen(scanX, screenTop, 0, 0, new Size(scanW, stripH));
       }
       int rightmostClose = -1;
-      for (int y = 14; y < 34; y++) {
-        // Skip outer 9px DWM rounded top-right corner/border so wallpaper bleed never masks Close X
-        for (int x = scanW - 10; x >= 0; x--) {
+      for (int y = 16; y < 32; y++) {
+        // Skip outer 13px DWM rounded top-right corner/border so wallpaper bleed never masks Close X
+        for (int x = scanW - 14; x >= 0; x--) {
           Color c = bmp.GetPixel(x, y);
           if (((c.R + c.G + c.B) / 3) > 130) {
             if (x > rightmostClose) rightmostClose = x;
@@ -469,7 +471,7 @@ public class E2eCaptionLagCheck {
       if (rightmostClose >= 0) {
         // Export button sits immediately left of the 3 caption buttons (~165px left of Close X at 125% DPI)
         int startX = Math.Max(0, rightmostClose - 165);
-        for (int y = 14; y < 34; y++) {
+        for (int y = 16; y < 32; y++) {
           for (int x = startX; x >= 0; x--) {
             Color c = bmp.GetPixel(x, y);
             if (((c.R + c.G + c.B) / 3) > 55) {
@@ -485,6 +487,8 @@ public class E2eCaptionLagCheck {
 
   public static string Run(int pid) {
     SetProcessDPIAware();
+    timeBeginPeriod(1);
+    try {
     var p = System.Diagnostics.Process.GetProcessById(pid);
     IntPtr main = p.MainWindowHandle;
     BringWindowToTop(main);
@@ -519,9 +523,9 @@ public class E2eCaptionLagCheck {
     int steps = 0;
     int maxWidth = cr0.Right;
     var trace = new System.Text.StringBuilder();
-    foreach (int d in new int[] { 60, 120, 180, 240, 300, 200, 100, 20 }) {
+    foreach (int d in new int[] { 60, 120, 180, 240, 300, 240, 180, 120, 60 }) {
       SetCursorPos(grabX + d, br0.Y);
-      Thread.Sleep(16);
+      Thread.Sleep(20);
       RECT cr;
       GetClientRect(main, out cr);
       POINT tl = new POINT { X = 0, Y = 0 };
@@ -549,6 +553,7 @@ public class E2eCaptionLagCheck {
     int endRelDrift = Math.Abs((eEnd - cEnd) - baseSep);
     int avgCloseLag = steps > 0 ? (sumCloseLag / steps) : 0;
     return baseCloseOff + "|" + maxCloseLag + "|" + avgCloseLag + "|" + endCloseLag + "|" + baseSep + "|" + maxRelDrift + "|" + endRelDrift + "|" + maxWidth + "|" + trace.ToString();
+    } finally { timeEndPeriod(1); }
   }
 }
 "@
@@ -581,6 +586,42 @@ public class E2eCaptionLagCheck {
       endRelDriftPx <= 2 &&
       resizedMaxW >= 1450,
     `baseClose=${baseCloseOff}px, baseSep=${baseSepPx}px, maxCloseLag=${maxCloseLagPx}px, avgCloseLag=${avgCloseLagPx}px, maxRelDrift=${maxRelDriftPx}px, endRelDrift=${endRelDriftPx}px, resizedMaxW=${resizedMaxW}px trace=${traceStr}`,
+  );
+
+  // 10. Multi-Tab Bar allows horizontal overflow scrolling without ever triggering a vertical scrollbar
+  for (let i = 0; i < 8; i++) {
+    const overflows = await evalJs(`(() => {
+      const strip = document.querySelector("[data-folium-tab-strip='true']");
+      return strip ? strip.scrollWidth > strip.clientWidth : false;
+    })()`);
+    if (overflows) break;
+    await evalJs(`document.querySelector("button[title='New Note']")?.click(); true`);
+    await sleep(160);
+  }
+  const tabScrollCheck = JSON.parse(
+    await evalJs(`(() => {
+      const strip = document.querySelector("[data-folium-tab-strip='true']");
+      if (!strip) return JSON.stringify({ found: false });
+      const cs = getComputedStyle(strip);
+      return JSON.stringify({
+        found: true,
+        scrollWidth: strip.scrollWidth,
+        clientWidth: strip.clientWidth,
+        scrollHeight: strip.scrollHeight,
+        clientHeight: strip.clientHeight,
+        overflowX: cs.overflowX,
+        overflowY: cs.overflowY,
+      });
+    })()`),
+  );
+  record(
+    "10. Multi-Tab Bar stays horizontally scrollable without a vertical scrollbar",
+    tabScrollCheck.found &&
+      tabScrollCheck.scrollWidth > tabScrollCheck.clientWidth &&
+      tabScrollCheck.scrollHeight <= tabScrollCheck.clientHeight &&
+      tabScrollCheck.overflowX === "auto" &&
+      tabScrollCheck.overflowY === "hidden",
+    JSON.stringify(tabScrollCheck),
   );
 
   const failed = results.filter((r) => !r.pass);

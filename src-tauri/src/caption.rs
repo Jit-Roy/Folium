@@ -1,6 +1,6 @@
 #![cfg(target_os = "windows")]
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use tauri::WebviewWindow;
 
 type Hwnd = isize;
@@ -10,6 +10,9 @@ type WndProc = unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize;
 
 const GWLP_WNDPROC: i32 = -4;
 const GWL_STYLE: i32 = -16;
+const GCL_STYLE: i32 = -26;
+const CS_VREDRAW: usize = 0x0001;
+const CS_HREDRAW: usize = 0x0002;
 const WS_CLIPCHILDREN: isize = 0x0200_0000;
 
 const SWP_NOSIZE: u32 = 0x0001;
@@ -20,9 +23,6 @@ const SWP_FRAMECHANGED: u32 = 0x0020;
 
 const WM_SIZE: u32 = 0x0005;
 const WM_ERASEBKGND: u32 = 0x0014;
-const WM_CAPTURECHANGED: u32 = 0x0215;
-const WM_ENTERSIZEMOVE: u32 = 0x0231;
-const WM_EXITSIZEMOVE: u32 = 0x0232;
 
 const SIZE_MINIMIZED: usize = 1;
 
@@ -54,6 +54,8 @@ extern "system" {
     ) -> isize;
     fn GetWindowLongPtrW(hwnd: Hwnd, n_index: i32) -> isize;
     fn SetWindowLongPtrW(hwnd: Hwnd, n_index: i32, dw_new_long: isize) -> isize;
+    fn GetClassLongPtrW(hwnd: Hwnd, n_index: i32) -> usize;
+    fn SetClassLongPtrW(hwnd: Hwnd, n_index: i32, dw_new_long: usize) -> usize;
     fn GetClientRect(hwnd: Hwnd, lp_rect: *mut Rect) -> i32;
     fn GetWindowRect(hwnd: Hwnd, lp_rect: *mut Rect) -> i32;
     fn ClientToScreen(hwnd: Hwnd, lp_point: *mut Point) -> i32;
@@ -82,13 +84,7 @@ extern "system" {
     fn DeleteObject(ho: isize) -> i32;
 }
 
-#[link(name = "dwmapi")]
-extern "system" {
-    fn DwmFlush() -> i32;
-}
-
 static PREV_MAIN_PROC: AtomicIsize = AtomicIsize::new(0);
-static IN_SIZE_MOVE: AtomicBool = AtomicBool::new(false);
 
 fn colorref(r: u32, g: u32, b: u32) -> u32 {
     r | (g << 8) | (b << 16)
@@ -195,30 +191,12 @@ unsafe extern "system" fn main_subclass_proc(
     }
 
     let prev = PREV_MAIN_PROC.load(Ordering::Acquire);
-    let ret = if prev != 0 {
+    if prev != 0 {
         let prev_fn: WndProc = std::mem::transmute(prev);
         CallWindowProcW(prev_fn, hwnd, msg, wparam, lparam)
     } else {
         DefWindowProcW(hwnd, msg, wparam, lparam)
-    };
-
-    match msg {
-        WM_ENTERSIZEMOVE => {
-            IN_SIZE_MOVE.store(true, Ordering::Relaxed);
-        }
-        WM_EXITSIZEMOVE | WM_CAPTURECHANGED => {
-            IN_SIZE_MOVE.store(false, Ordering::Relaxed);
-        }
-        WM_SIZE if wparam != SIZE_MINIMIZED => {
-            if IN_SIZE_MOVE.load(Ordering::Relaxed) {
-                unsafe {
-                    let _ = DwmFlush();
-                }
-            }
-        }
-        _ => {}
     }
-    ret
 }
 
 pub fn init_native_caption(win: &WebviewWindow) {
@@ -231,6 +209,22 @@ pub fn init_native_caption(win: &WebviewWindow) {
     }
 
     unsafe {
+        // Match Chrome (Chrome_WidgetWin_1): disable CS_HREDRAW/CS_VREDRAW so resizing
+        // never invalidates the entire existing client surface, and keep WS_CLIPCHILDREN.
+        let main_cls_style = GetClassLongPtrW(main_hwnd, GCL_STYLE);
+        let cleared_main = main_cls_style & !(CS_HREDRAW | CS_VREDRAW);
+        if cleared_main != main_cls_style {
+            SetClassLongPtrW(main_hwnd, GCL_STYLE, cleared_main);
+        }
+        let wry_cls: Vec<u16> = "WRY_WEBVIEW\0".encode_utf16().collect();
+        let wry_child = FindWindowExW(main_hwnd, 0, wry_cls.as_ptr(), std::ptr::null());
+        if wry_child != 0 {
+            let wry_cls_style = GetClassLongPtrW(wry_child, GCL_STYLE);
+            let cleared_wry = wry_cls_style & !(CS_HREDRAW | CS_VREDRAW);
+            if cleared_wry != wry_cls_style {
+                SetClassLongPtrW(wry_child, GCL_STYLE, cleared_wry);
+            }
+        }
         let style = GetWindowLongPtrW(main_hwnd, GWL_STYLE);
         if (style & WS_CLIPCHILDREN) == 0 {
             SetWindowLongPtrW(main_hwnd, GWL_STYLE, style | WS_CLIPCHILDREN);
