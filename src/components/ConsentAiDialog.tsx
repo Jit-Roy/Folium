@@ -127,7 +127,7 @@ export const ConsentAiDialog: React.FC<ConsentAiDialogProps> = ({
               <button
                 type="button"
                 onClick={() => api.aiOpenTermsUrl().catch(() => {})}
-                className="folium-focus-ring"
+                className="folium-text-hover folium-focus-ring"
                 style={{
                   border: "none",
                   background: "transparent",
@@ -183,7 +183,7 @@ export const ConsentAiDialog: React.FC<ConsentAiDialogProps> = ({
                 type="button"
                 disabled={busy}
                 onClick={onUsePathBinary}
-                className="folium-focus-ring"
+                className="icon-hover-box icon-hover-box--active folium-focus-ring"
                 style={{
                   height: 28,
                   padding: "0 10px",
@@ -206,7 +206,7 @@ export const ConsentAiDialog: React.FC<ConsentAiDialogProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="folium-focus-ring"
+              className="icon-hover-box folium-focus-ring"
               style={{
                 height: 32,
                 padding: "0 14px",
@@ -225,7 +225,7 @@ export const ConsentAiDialog: React.FC<ConsentAiDialogProps> = ({
               type="button"
               disabled={busy}
               onClick={onConfirmDownload}
-              className="folium-focus-ring"
+              className="icon-hover-box icon-hover-box--active folium-focus-ring"
               style={{
                 height: 32,
                 padding: "0 16px",

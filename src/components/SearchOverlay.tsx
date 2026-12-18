@@ -127,6 +127,9 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
           <option>OVERVIEW</option>
         </select>
         <button
+          type="button"
+          className="icon-hover-btn"
+          aria-label="Close Search"
           onClick={onClose}
           style={{
             width: 26,
@@ -174,6 +177,7 @@ export const SearchOverlay: React.FC<SearchOverlayProps> = ({
             return (
               <div
                 key={`${r.topic_id}-${r.section_type}-${i}`}
+                className="folium-row-hover folium-row-hover--card"
                 onClick={() => onSelectResult(r.topic_id, r.topic_name, r.section_type)}
                 style={{
                   background: "#1a1a1a",

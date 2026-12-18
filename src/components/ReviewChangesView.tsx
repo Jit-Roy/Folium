@@ -444,6 +444,7 @@ const ReviewNoteDiffCard: React.FC<ReviewNoteDiffCardProps> = ({
       <div
         role="button"
         tabIndex={0}
+        className="folium-row-hover"
         onClick={onToggleExpand}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
@@ -566,6 +567,7 @@ const ReviewNoteDiffCard: React.FC<ReviewNoteDiffCardProps> = ({
             <>
               <button
                 type="button"
+                className="folium-ai-inline-accept"
                 onClick={() => onAcceptProposal(proposal.id)}
                 style={{
                   height: 22,
@@ -587,6 +589,7 @@ const ReviewNoteDiffCard: React.FC<ReviewNoteDiffCardProps> = ({
               </button>
               <button
                 type="button"
+                className="icon-hover-box"
                 onClick={() => onRejectProposal(proposal.id)}
                 style={{
                   height: 22,
@@ -609,6 +612,7 @@ const ReviewNoteDiffCard: React.FC<ReviewNoteDiffCardProps> = ({
           )}
           <button
             type="button"
+            className="icon-hover-box"
             onClick={() => onOpenNote(item.topicId, item.section)}
             title="Open note in Canvas"
             style={{
@@ -1018,6 +1022,7 @@ export const ReviewChangesView: React.FC<ReviewChangesViewProps> = ({
                 {onClearTurnFilter && (
                   <button
                     type="button"
+                    className="icon-hover-btn"
                     aria-label="Clear filter"
                     onClick={onClearTurnFilter}
                     style={{
@@ -1053,6 +1058,7 @@ export const ReviewChangesView: React.FC<ReviewChangesViewProps> = ({
         <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
           <button
             type="button"
+            className={`icon-hover-btn${sideBySide ? " icon-hover-btn--active" : ""}`}
             onClick={() => setSideBySide((v) => !v)}
             title={sideBySide ? "View unified diff" : "View side-by-side diff"}
             aria-label={sideBySide ? "View unified diff" : "View side-by-side diff"}
@@ -1073,6 +1079,7 @@ export const ReviewChangesView: React.FC<ReviewChangesViewProps> = ({
           </button>
           <button
             type="button"
+            className="icon-hover-btn"
             onClick={onClose}
             title="Close Review Changes"
             aria-label="Close Review Changes"

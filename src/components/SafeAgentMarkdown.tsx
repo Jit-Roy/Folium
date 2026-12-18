@@ -426,6 +426,7 @@ function renderInline(text: string): React.ReactNode[] {
         <button
           key={k++}
           type="button"
+          className="folium-text-hover"
           onClick={() => api.refBrowserOpenExternal(href).catch(() => {})}
           style={{
             border: "none",

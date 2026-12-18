@@ -1311,6 +1311,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
           >
             <button
               type="button"
+              className={`icon-hover-btn${scopedRootId === null ? " icon-hover-btn--active" : ""}`}
               onClick={() => {
                 onChangeScopedRootId(null);
                 setDropdownOpen(false);
@@ -1366,6 +1367,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                   <button
                     key={folder.id}
                     type="button"
+                    className={`icon-hover-btn${active ? " icon-hover-btn--active" : ""}`}
                     onClick={() => {
                       onChangeScopedRootId(folder.id);
                       setDropdownOpen(false);

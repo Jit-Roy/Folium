@@ -849,24 +849,62 @@ body,
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
-.icon-hover-btn:hover {
+.icon-hover-btn:hover:not(:disabled) {
   background-color: #2d2036 !important;
   color: #b48ead !important;
 }
 
-.icon-hover-btn--active:hover {
+.icon-hover-btn--active:hover:not(:disabled) {
   background-color: #3a2947 !important;
   color: #e2bfff !important;
+}
+
+.icon-hover-btn--danger:hover:not(:disabled) {
+  background-color: rgba(229, 115, 115, 0.16) !important;
+  color: #ff7b7b !important;
 }
 
 .icon-hover-box {
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
-.icon-hover-box:hover {
+.icon-hover-box:hover:not(:disabled) {
   background-color: #2d2036 !important;
   border-color: #4a315a !important;
   color: #b48ead !important;
+}
+
+.icon-hover-box--active:hover:not(:disabled) {
+  background-color: #3a2947 !important;
+  border-color: #c79fd9 !important;
+  color: #e2bfff !important;
+}
+
+.icon-hover-box--danger:hover:not(:disabled) {
+  background-color: #3a1f28 !important;
+  border-color: #bf616a !important;
+  color: #f38ba8 !important;
+}
+
+.folium-row-hover {
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.folium-row-hover:hover:not(:disabled) {
+  background-color: #241c2c !important;
+}
+
+.folium-row-hover--card:hover {
+  background-color: #221b29 !important;
+  border-color: #4a315a !important;
+}
+
+.folium-text-hover {
+  transition: color 120ms ease, opacity 120ms ease;
+}
+
+.folium-text-hover:hover:not(:disabled) {
+  color: #e2bfff !important;
 }
 
 .section-rail-btn {

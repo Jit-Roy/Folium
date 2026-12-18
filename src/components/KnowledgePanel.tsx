@@ -622,7 +622,7 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
               aria-selected={active}
               aria-controls={`folium-right-panel-${tab.key.toLowerCase()}`}
               tabIndex={0}
-              className="folium-focus-ring"
+              className={`icon-hover-btn folium-focus-ring${active ? " icon-hover-btn--active" : ""}`}
               onClick={() => onChangeTab(tab.key)}
               onKeyDown={(e) => {
                 if (e.key === "ArrowRight") {
@@ -637,6 +637,7 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
                 height: 38,
                 padding: "0 14px",
                 border: "none",
+                borderRadius: "4px 4px 0 0",
                 borderBottom: active ? "2px solid #B48EAD" : "2px solid transparent",
                 background: "transparent",
                 color: active ? "#B48EAD" : "#666666",
@@ -699,6 +700,7 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
                 key={t.id}
                 role="button"
                 tabIndex={0}
+                className={`folium-row-hover${isActive ? " icon-hover-btn--active" : ""}`}
                 onClick={() => switchBrowserTab(t.id)}
                 onMouseDown={(e) => {
                   if (e.button === 1) {
@@ -907,7 +909,12 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
             overflowY: "hidden",
           }}
         >
-          <button type="button" onClick={goHome} style={shortcutStyle(activeBrowserTab.url === null)}>
+          <button
+            type="button"
+            className={`icon-hover-btn${activeBrowserTab.url === null ? " icon-hover-btn--active" : ""}`}
+            onClick={goHome}
+            style={shortcutStyle(activeBrowserTab.url === null)}
+          >
             Home
           </button>
           {QUICK_SITES.map(({ label, url }) => {
@@ -918,6 +925,7 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
               <button
                 type="button"
                 key={label}
+                className={`icon-hover-btn${active ? " icon-hover-btn--active" : ""}`}
                 onClick={() => navigateInTab(activeBrowserTab.id, url)}
                 style={shortcutStyle(active)}
               >
@@ -954,6 +962,7 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
                   <button
                     type="button"
                     key={label}
+                    className="icon-hover-box"
                     onClick={() => navigateInTab(activeBrowserTab.id, url)}
                     style={{
                       height: 30,
@@ -971,6 +980,7 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
                 ))}
                 <button
                   type="button"
+                  className="icon-hover-box"
                   onClick={openLocalFile}
                   style={{
                     height: 30,

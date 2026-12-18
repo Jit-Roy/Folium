@@ -3230,6 +3230,7 @@ ${body}
             <React.Fragment key={node.id}>
               <span style={{ color: "#555555" }}>/</span>
               <button
+                className="folium-text-hover"
                 onClick={() => onSelectTopic(node.id)}
                 style={{
                   border: "none",
@@ -3283,6 +3284,7 @@ ${body}
               role="tab"
               aria-selected={activeCopyMode === "master"}
               data-testid="copy-mode-master"
+              className={`icon-hover-btn${activeCopyMode === "master" ? " icon-hover-btn--active" : ""}`}
               onClick={() =>
                 setCopyModeBySection((prev) => ({
                   ...prev,
@@ -3313,6 +3315,7 @@ ${body}
               role="tab"
               aria-selected={activeCopyMode === "study"}
               data-testid="copy-mode-study"
+              className={`icon-hover-btn${activeCopyMode === "study" ? " icon-hover-btn--active" : ""}`}
               onClick={() =>
                 setCopyModeBySection((prev) => ({
                   ...prev,
@@ -3954,6 +3957,7 @@ ${body}
                 <button
                   type="button"
                   data-testid="reset-study-copy-btn"
+                  className="icon-hover-box"
                   onClick={handleResetStudyFromMaster}
                   style={{
                     ...tblBtnStyle,
@@ -3992,6 +3996,7 @@ ${body}
                   type="button"
                   data-testid="qa-quiz-mode-btn"
                   aria-pressed={quizMode}
+                  className={`icon-hover-box${quizMode ? " icon-hover-box--active" : ""}`}
                   onClick={() =>
                     setQuizMode((q) => {
                       const next = !q;
@@ -4018,6 +4023,7 @@ ${body}
                   <button
                     type="button"
                     data-testid="qa-hide-all-btn"
+                    className="icon-hover-box"
                     onClick={() => window.dispatchEvent(new CustomEvent("folium:qa-reset-reveal"))}
                     title="Blur all filled answers again"
                     style={tblBtnStyle}
@@ -4042,6 +4048,7 @@ ${body}
               <button
                 type="button"
                 data-testid="qa-add-btn"
+                className="icon-hover-box icon-hover-box--active"
                 disabled={!editor || isLocked}
                 onClick={handleAddQuestionCard}
                 title="Insert a new Q&A Card (Ctrl+Enter switches Q → A)"
@@ -4089,12 +4096,16 @@ ${body}
                 Rule: 1 Image OR Text per column
               </span>
               <button
+                type="button"
+                className="icon-hover-box"
                 onClick={() => editor.chain().focus().addColumnInLayout().run()}
                 style={tblBtnStyle}
               >
                 <Plus size={12} /> Add Column
               </button>
               <button
+                type="button"
+                className="icon-hover-box"
                 onClick={() => editor.chain().focus().removeColumnInLayout().run()}
                 style={tblBtnStyle}
               >
@@ -4102,6 +4113,8 @@ ${body}
               </button>
               {activeColumnMode === "image" ? (
                 <button
+                  type="button"
+                  className="icon-hover-box"
                   onClick={() => editor.chain().focus().setColumnMode("text").run()}
                   style={tblBtnStyle}
                 >
@@ -4109,6 +4122,8 @@ ${body}
                 </button>
               ) : (
                 <button
+                  type="button"
+                  className="icon-hover-box"
                   onClick={() => editor.chain().focus().setColumnMode("image").run()}
                   style={tblBtnStyle}
                 >
@@ -4116,6 +4131,8 @@ ${body}
                 </button>
               )}
               <button
+                type="button"
+                className="icon-hover-box"
                 title="Make Current Column Wider"
                 onClick={() => editor.chain().focus().adjustColumnWeight(0.5).run()}
                 style={tblBtnStyle}
@@ -4123,6 +4140,8 @@ ${body}
                 Wider
               </button>
               <button
+                type="button"
+                className="icon-hover-box"
                 title="Make Current Column Narrower"
                 onClick={() => editor.chain().focus().adjustColumnWeight(-0.5).run()}
                 style={tblBtnStyle}
@@ -4130,6 +4149,8 @@ ${body}
                 Narrower
               </button>
               <button
+                type="button"
+                className="icon-hover-box icon-hover-box--danger"
                 onClick={() => editor.chain().focus().deleteColumnLayout().run()}
                 style={{ ...tblBtnStyle, color: "#bf616a" }}
               >
@@ -4153,22 +4174,24 @@ ${body}
               }}
             >
               <span style={{ color: "#b48ead", fontWeight: 600, marginRight: 4 }}>Table:</span>
-              <button onClick={() => editor.chain().focus().addRowAfter().run()} style={tblBtnStyle}>
+              <button type="button" className="icon-hover-box" onClick={() => editor.chain().focus().addRowAfter().run()} style={tblBtnStyle}>
                 <Rows size={12} /> +Row
               </button>
-              <button onClick={() => editor.chain().focus().deleteRow().run()} style={tblBtnStyle}>
+              <button type="button" className="icon-hover-box" onClick={() => editor.chain().focus().deleteRow().run()} style={tblBtnStyle}>
                 -Row
               </button>
-              <button onClick={() => editor.chain().focus().addColumnAfter().run()} style={tblBtnStyle}>
+              <button type="button" className="icon-hover-box" onClick={() => editor.chain().focus().addColumnAfter().run()} style={tblBtnStyle}>
                 <Columns size={12} /> +Col
               </button>
-              <button onClick={() => editor.chain().focus().deleteColumn().run()} style={tblBtnStyle}>
+              <button type="button" className="icon-hover-box" onClick={() => editor.chain().focus().deleteColumn().run()} style={tblBtnStyle}>
                 -Col
               </button>
-              <button onClick={() => editor.chain().focus().toggleHeaderRow().run()} style={tblBtnStyle}>
+              <button type="button" className="icon-hover-box" onClick={() => editor.chain().focus().toggleHeaderRow().run()} style={tblBtnStyle}>
                 Header Row
               </button>
               <button
+                type="button"
+                className="icon-hover-box"
                 title="Align Left"
                 onClick={() => editor.chain().focus().setCellAttribute("textAlign", "left").run()}
                 style={tblBtnStyle}
@@ -4176,6 +4199,8 @@ ${body}
                 <AlignLeft size={12} />
               </button>
               <button
+                type="button"
+                className="icon-hover-box"
                 title="Align Center"
                 onClick={() => editor.chain().focus().setCellAttribute("textAlign", "center").run()}
                 style={tblBtnStyle}
@@ -4183,6 +4208,8 @@ ${body}
                 <AlignCenter size={12} />
               </button>
               <button
+                type="button"
+                className="icon-hover-box"
                 title="Align Right"
                 onClick={() => editor.chain().focus().setCellAttribute("textAlign", "right").run()}
                 style={tblBtnStyle}
@@ -4190,6 +4217,8 @@ ${body}
                 <AlignRight size={12} />
               </button>
               <button
+                type="button"
+                className="icon-hover-box icon-hover-box--danger"
                 onClick={() => editor.chain().focus().deleteTable().run()}
                 style={{ ...tblBtnStyle, color: "#bf616a" }}
               >
@@ -4221,7 +4250,7 @@ ${body}
                 }}
                 style={findInputStyle}
               />
-              <button onClick={findNextInEditor} style={tblBtnStyle}>
+              <button type="button" className="icon-hover-box" onClick={findNextInEditor} style={tblBtnStyle}>
                 Next
               </button>
               <input
@@ -4230,16 +4259,20 @@ ${body}
                 onChange={(e) => setReplaceText(e.target.value)}
                 style={findInputStyle}
               />
-              <button onClick={replaceCurrentInEditor} style={tblBtnStyle}>
+              <button type="button" className="icon-hover-box" onClick={replaceCurrentInEditor} style={tblBtnStyle}>
                 Replace
               </button>
-              <button onClick={replaceAllInEditor} style={tblBtnStyle}>
+              <button type="button" className="icon-hover-box" onClick={replaceAllInEditor} style={tblBtnStyle}>
                 All
               </button>
               <div style={{ flex: 1 }} />
               <button
+                type="button"
+                className="icon-hover-btn"
+                title="Close Find"
+                aria-label="Close Find"
                 onClick={() => setShowFind(false)}
-                style={{ border: "none", background: "transparent", color: "#888888", cursor: "pointer" }}
+                style={{ width: 24, height: 24, border: "none", background: "transparent", color: "#888888", cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
               >
                 <X size={15} />
               </button>
@@ -4695,6 +4728,8 @@ const MenuBtn: React.FC<{ icon: React.ReactNode; label: string; onClick: () => v
   onClick,
 }) => (
   <button
+    type="button"
+    className="icon-hover-btn"
     onClick={onClick}
     style={{
       width: "100%",

@@ -825,8 +825,11 @@ public class E2eCaptionLagCheck {
       await new Promise(r => setTimeout(r, 150));
 
       const agPanelInitial = document.getElementById("folium-right-panel-antigravity")?.textContent || "";
+      const histToolbarBtn = document.querySelector("#folium-right-panel-antigravity button[aria-label='Chat history']");
+      const newToolbarBtn = document.querySelector("#folium-right-panel-antigravity button[aria-label='New chat']");
       const hasReadyChatChrome =
-        agPanelInitial.includes("New chat") &&
+        Boolean(histToolbarBtn && (histToolbarBtn.textContent || "").trim() === "") &&
+        Boolean(newToolbarBtn && (newToolbarBtn.textContent || "").trim() === "") &&
         agPanelInitial.includes("Summarize this note") &&
         agPanelInitial.includes("Optics") &&
         Boolean(document.querySelector("textarea[aria-label='Antigravity prompt input']"));
@@ -1498,13 +1501,20 @@ public class E2eCaptionLagCheck {
         await new Promise(r => setTimeout(r, 150));
 
         const panel = document.getElementById("folium-right-panel-antigravity");
-        const acctBtn = panel?.querySelector("button[aria-label='Antigravity account']");
-        acctBtn?.click();
+        const topAcctRemoved = !panel?.querySelector("button[aria-label='Antigravity account']");
+        const modelBtn = panel?.querySelector("button[aria-label='Select Antigravity model']");
+        modelBtn?.click();
         await new Promise(r => setTimeout(r, 120));
 
-        const acctDlg = panel?.querySelector("[role='dialog'][aria-label='Antigravity account details']");
-        const acctHasEmail = (acctDlg?.textContent || "").includes("royjit0506@gmail.com");
-        const signOutBtn = Array.from(acctDlg?.querySelectorAll("button") || []).find(b => (b.textContent || "").includes("Sign Out"));
+        const modelDlg = panel?.querySelector("[role='dialog'][aria-label='Antigravity models']");
+        const acctHasEmail = Boolean(topAcctRemoved && (modelDlg?.textContent || "").includes("royjit0506@gmail.com"));
+        const upgradeBtn = Array.from(modelDlg?.querySelectorAll("button") || []).find(b => (b.textContent || "").trim() === "Upgrade");
+        const signOutBtn = Array.from(modelDlg?.querySelectorAll("button") || []).find(b => (b.textContent || "").includes("Sign Out"));
+        const signOutBelowUpgrade = Boolean(
+          upgradeBtn &&
+            signOutBtn &&
+            signOutBtn.getBoundingClientRect().top >= upgradeBtn.getBoundingClientRect().bottom - 2,
+        );
         signOutBtn?.click();
         await new Promise(r => setTimeout(r, 150));
 
@@ -1529,6 +1539,7 @@ public class E2eCaptionLagCheck {
         const readyAgain = Boolean(panel?.querySelector("textarea[aria-label='Antigravity prompt input']"));
         return JSON.stringify({
           acctHasEmail,
+          signOutBelowUpgrade,
           inNeedsSignIn,
           hasCodeInput: Boolean(codeInput),
           openBrowserAgainVisible,
@@ -1542,8 +1553,9 @@ public class E2eCaptionLagCheck {
   );
 
   record(
-    "16. Antigravity Account Sign Out -> Sign in with Google OAuth code flow -> Ready",
+    "16. Antigravity Model menu Sign Out below Upgrade -> Sign in with Google OAuth code flow -> Ready",
     authFlowCheck.acctHasEmail &&
+      authFlowCheck.signOutBelowUpgrade &&
       authFlowCheck.inNeedsSignIn &&
       authFlowCheck.hasCodeInput &&
       authFlowCheck.openBrowserAgainVisible &&
@@ -1785,6 +1797,62 @@ public class E2eCaptionLagCheck {
       reopenChatCheck.restoredAssistantMsg &&
       Math.abs(reopenChatCheck.restoredScrollTop - qaDiffAndPersistCheck.targetScrollTop) <= 4,
     JSON.stringify({ qaDiffAndPersistCheck, reopenChatCheck }),
+  );
+
+  // 18. Consistent .icon-hover-btn hover states on Reference, Outline, Chat Copy buttons, Settings Close & Nav buttons
+  const hoverCheck = await (async () => {
+    const hoverAndCheckBg = async (expr) => {
+      const pt = await getPt(expr);
+      if (!pt) return { found: false, ok: false, bg: "" };
+      await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y, button: "none" });
+      await sleep(180);
+      const bg = await evalJs(`(() => {
+        const el = (${expr});
+        return el ? getComputedStyle(el).backgroundColor : "";
+      })()`);
+      return {
+        found: true,
+        bg,
+        ok: bg === "rgb(45, 32, 54)" || bg === "rgb(58, 41, 71)",
+      };
+    };
+
+    const refTab = await hoverAndCheckBg(`Array.from(document.querySelectorAll("[role='tab']")).find(el => el.textContent?.trim() === "REFERENCE")`);
+    const outlineTab = await hoverAndCheckBg(`Array.from(document.querySelectorAll("[role='tab']")).find(el => el.textContent?.trim() === "OUTLINE")`);
+    // Scroll chat to top & bottom briefly or find any visible Copy user/response button inside chat
+    await evalJs(`(() => {
+      const cBtn = document.querySelector("#folium-right-panel-antigravity button[aria-label='Copy user message'], #folium-right-panel-antigravity button[aria-label='Copy response']");
+      cBtn?.scrollIntoView({ block: "center" });
+    })()`);
+    await sleep(100);
+    const copyMsgBtn = await hoverAndCheckBg(`document.querySelector("#folium-right-panel-antigravity button[aria-label='Copy user message']")`);
+    const copyRespBtn = await hoverAndCheckBg(`document.querySelector("#folium-right-panel-antigravity button[aria-label='Copy response']")`);
+
+    // Open Settings modal and hover Close + all 5 nav buttons
+    await evalJs(`document.querySelector("button[title='Folium Settings']")?.click()`);
+    await sleep(220);
+    const settingsClose = await hoverAndCheckBg(`document.querySelector("button[aria-label='Close Settings']")`);
+    const settingsTabs = {};
+    for (const label of ["Appearance", "AI", "Shortcuts & Editor", "Data & Storage", "About Folium"]) {
+      settingsTabs[label] = await hoverAndCheckBg(`Array.from(document.querySelectorAll("button")).find(b => b.textContent?.trim() === ${JSON.stringify(label)} && b.getBoundingClientRect().width > 80)`);
+    }
+    await evalJs(`document.querySelector("button[aria-label='Close Settings']")?.click()`);
+    await sleep(100);
+
+    const allOk =
+      refTab.ok &&
+      outlineTab.ok &&
+      copyMsgBtn.ok &&
+      copyRespBtn.ok &&
+      settingsClose.ok &&
+      Object.values(settingsTabs).every((v) => v.ok);
+    return { allOk, refTab, outlineTab, copyMsgBtn, copyRespBtn, settingsClose, settingsTabs };
+  })();
+
+  record(
+    "18. Reference, Outline, Chat Copy buttons, Settings Close & Settings nav items share Folium hover effect",
+    hoverCheck.allOk,
+    JSON.stringify(hoverCheck),
   );
 
   const failed = results.filter((r) => !r.pass);

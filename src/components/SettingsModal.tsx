@@ -217,8 +217,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             Settings
           </span>
           <button
+            type="button"
+            className="icon-hover-btn"
             onClick={onClose}
             title="Close Settings"
+            aria-label="Close Settings"
             style={{
               width: 26,
               height: 26,
@@ -256,6 +259,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               return (
                 <button
                   key={item.key}
+                  type="button"
+                  className={`icon-hover-btn${active ? " icon-hover-btn--active" : ""}`}
                   onClick={() => setSection(item.key)}
                   style={{
                     width: "100%",
@@ -436,6 +441,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       />
                       <button
                         type="button"
+                        className="icon-hover-box icon-hover-box--active"
                         disabled={!aiCodeInput.trim() || aiCodeBusy}
                         onClick={() => void handleAiSubmitCode()}
                         style={aiPrimaryBtnStyle}
@@ -444,6 +450,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </button>
                       <button
                         type="button"
+                        className="icon-hover-box"
                         disabled={aiCodeBusy}
                         onClick={() => api.aiCancelAuth().catch(() => {})}
                         style={aiSecondaryBtnStyle}
@@ -478,6 +485,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ) : aiStatus.installState === "not_installed" || !aiStatus.binaryPath ? (
                     <button
                       type="button"
+                      className="icon-hover-box icon-hover-box--active"
                       disabled={aiBusy}
                       onClick={() => setConsentOpen(true)}
                       style={aiPrimaryBtnStyle}
@@ -489,6 +497,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <>
                       <button
                         type="button"
+                        className="icon-hover-box"
                         disabled={aiBusy}
                         onClick={handleAiCheckUpdate}
                         style={aiSecondaryBtnStyle}
@@ -500,6 +509,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {aiStatus.updateAvailable && (
                         <button
                           type="button"
+                          className="icon-hover-box icon-hover-box--active"
                           disabled={aiBusy}
                           onClick={() => void handleAiUpdateOrInstall(false)}
                           style={aiPrimaryBtnStyle}
@@ -512,6 +522,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {aiStatus.authenticated ? (
                         <button
                           type="button"
+                          className="icon-hover-box"
                           disabled={aiBusy}
                           onClick={handleAiSignOut}
                           style={aiSecondaryBtnStyle}
@@ -522,6 +533,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ) : (
                         <button
                           type="button"
+                          className="icon-hover-box icon-hover-box--active"
                           disabled={aiBusy}
                           onClick={handleAiSignIn}
                           style={aiPrimaryBtnStyle}
@@ -533,6 +545,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                       <button
                         type="button"
+                        className="icon-hover-box icon-hover-box--danger"
                         disabled={aiBusy}
                         onClick={handleAiRemove}
                         style={{
@@ -614,6 +627,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {dbPath || "Loading..."}
                     </span>
                     <button
+                      type="button"
+                      className="icon-hover-box"
                       onClick={handleCopyPath}
                       style={{
                         border: "1px solid #3A3A3A",

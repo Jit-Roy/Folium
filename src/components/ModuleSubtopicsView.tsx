@@ -349,6 +349,7 @@ export const ModuleSubtopicsView: React.FC<ModuleSubtopicsViewProps> = ({
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <button
               type="button"
+              className="icon-hover-box"
               onClick={() => setCollapsedIds(new Set())}
               style={treeActionBtnStyle}
             >
@@ -357,6 +358,7 @@ export const ModuleSubtopicsView: React.FC<ModuleSubtopicsViewProps> = ({
             </button>
             <button
               type="button"
+              className="icon-hover-box"
               onClick={collapseAllNested}
               style={treeActionBtnStyle}
             >

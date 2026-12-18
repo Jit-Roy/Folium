@@ -27,7 +27,6 @@ import {
   Square,
   Trash2,
   Undo2,
-  UserCircle2,
   X,
 } from "lucide-react";
 import { api, type AiChatSummaryDto, type AiChatThreadDto } from "../api";
@@ -579,14 +578,12 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   const [modelRefreshing, setModelRefreshing] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
-  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [authCodeInput, setAuthCodeInput] = useState("");
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
   const listRef = useRef<HTMLDivElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
-  const accountMenuRef = useRef<HTMLDivElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
   const internalInputRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = inputRefExternal ?? internalInputRef;
@@ -743,26 +740,6 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
     window.addEventListener("mousedown", onDown, true);
     return () => window.removeEventListener("mousedown", onDown, true);
   }, [historyOpen, refreshHistoryList]);
-
-  useEffect(() => {
-    if (!accountMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
-        setAccountMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setAccountMenuOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onDown, true);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      window.removeEventListener("mousedown", onDown, true);
-      window.removeEventListener("keydown", onKey, true);
-    };
-  }, [accountMenuOpen]);
 
   // Hydrate initial per-chat scroll map once app_state loads
   useEffect(() => {
@@ -1266,7 +1243,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
     setSigningOut(true);
     try {
       const next = await api.aiSignOut();
-      setAccountMenuOpen(false);
+      setModelMenuOpen(false);
       setAuthCodeInput("");
       onAiStatusChange(next);
     } catch (err) {
@@ -1672,7 +1649,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
           <button
             type="button"
             onClick={() => setConsentOpen(true)}
-            className="folium-focus-ring"
+            className="icon-hover-box icon-hover-box--active folium-focus-ring"
             style={{
               height: 32,
               padding: "0 16px",
@@ -1735,7 +1712,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
           <button
             type="button"
             onClick={() => api.aiCancelDownload().catch(() => {})}
-            className="folium-focus-ring"
+            className="icon-hover-box folium-focus-ring"
             style={{
               height: 28,
               padding: "0 13px",
@@ -1796,7 +1773,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
               <button
                 type="button"
                 onClick={handleSignIn}
-                className="folium-focus-ring"
+                className="icon-hover-box icon-hover-box--active folium-focus-ring"
                 style={{
                   height: 32,
                   padding: "0 16px",
@@ -1834,7 +1811,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                 <button
                   type="button"
                   onClick={() => api.aiOpenExternalUrl(aiStatus.authUrl!).catch(() => {})}
-                  className="folium-focus-ring"
+                  className="icon-hover-box folium-focus-ring"
                   style={{
                     alignSelf: "center",
                     height: 26,
@@ -1886,7 +1863,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                   type="button"
                   onClick={() => void handleSubmitAuthCode()}
                   disabled={!authCodeInput.trim() || authSubmitting}
-                  className="folium-focus-ring"
+                  className="icon-hover-box icon-hover-box--active folium-focus-ring"
                   style={{
                     height: 30,
                     padding: "0 13px",
@@ -1912,7 +1889,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                     void api.aiCancelAuth().catch(() => {});
                   }}
                   disabled={authSubmitting}
-                  className="folium-focus-ring"
+                  className="icon-hover-box folium-focus-ring"
                   style={{
                     height: 30,
                     padding: "0 12px",
@@ -1937,7 +1914,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => api.aiCancelAuth().catch(() => {})}
-                className="folium-focus-ring"
+                className="icon-hover-box folium-focus-ring"
                 style={{
                   height: 28,
                   padding: "0 13px",
@@ -1993,7 +1970,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
             <button
               type="button"
               onClick={handleRetry}
-              className="folium-focus-ring"
+              className="icon-hover-box icon-hover-box--active folium-focus-ring"
               style={{
                 height: 30,
                 padding: "0 14px",
@@ -2012,7 +1989,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => setConsentOpen(true)}
-                className="folium-focus-ring"
+                className="icon-hover-box folium-focus-ring"
                 style={{
                   height: 30,
                   padding: "0 12px",
@@ -2137,197 +2114,44 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                 title="Chat history"
                 aria-label="Chat history"
                 style={{
+                  width: 24,
                   height: 24,
-                  padding: "0 7px",
+                  padding: 0,
                   borderRadius: 4,
                   border: "none",
                   backgroundColor: historyOpen ? "#2D2036" : "transparent",
                   color: historyOpen ? "#B48EAD" : "#B8B4BE",
-                  fontSize: 11.5,
-                  fontWeight: 500,
                   display: "inline-flex",
                   alignItems: "center",
-                  gap: 4,
+                  justifyContent: "center",
                   cursor: "pointer",
                 }}
               >
                 <History size={13} />
-                History
               </button>
 
               <button
                 type="button"
                 onClick={handleNewChat}
                 className="icon-hover-btn folium-focus-ring"
-                title="Start new conversation"
+                title="New chat"
+                aria-label="New chat"
                 style={{
+                  width: 24,
                   height: 24,
-                  padding: "0 7px",
+                  padding: 0,
                   borderRadius: 4,
                   border: "none",
                   backgroundColor: "transparent",
                   color: "#B8B4BE",
-                  fontSize: 11.5,
-                  fontWeight: 500,
                   display: "inline-flex",
                   alignItems: "center",
-                  gap: 4,
+                  justifyContent: "center",
                   cursor: "pointer",
                 }}
               >
                 <Plus size={13} />
-                New chat
               </button>
-
-              <div ref={accountMenuRef} style={{ position: "relative" }}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHistoryOpen(false);
-                    setAccountMenuOpen((o) => !o);
-                  }}
-                  className={`icon-hover-btn folium-focus-ring${accountMenuOpen ? " icon-hover-btn--active" : ""}`}
-                  title={aiStatus.accountEmail ? `Account: ${aiStatus.accountEmail}` : "Antigravity account"}
-                  aria-label="Antigravity account"
-                  aria-expanded={accountMenuOpen}
-                  style={{
-                    width: 24,
-                    height: 24,
-                    padding: 0,
-                    borderRadius: 4,
-                    border: "none",
-                    backgroundColor: accountMenuOpen ? "#2D2036" : "transparent",
-                    color: accountMenuOpen ? "#B48EAD" : "#B8B4BE",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    cursor: "pointer",
-                  }}
-                >
-                  <UserCircle2 size={14} />
-                </button>
-
-                {accountMenuOpen && (
-                  <div
-                    role="dialog"
-                    aria-label="Antigravity account details"
-                    style={{
-                      position: "absolute",
-                      top: 28,
-                      right: 0,
-                      width: 236,
-                      zIndex: 48,
-                      backgroundColor: "#18161D",
-                      border: "1px solid #322A3D",
-                      borderRadius: 8,
-                      boxShadow: "0 14px 34px rgba(0,0,0,0.75)",
-                      padding: 10,
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 9,
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                        <span
-                          style={{
-                            width: 7,
-                            height: 7,
-                            borderRadius: "50%",
-                            backgroundColor: "#a3be8c",
-                            flexShrink: 0,
-                          }}
-                        />
-                        <span style={{ fontSize: 12, fontWeight: 600, color: "#F1EEF6" }}>
-                          Signed in
-                        </span>
-                      </div>
-                      {aiStatus.tierName && (
-                        <span
-                          style={{
-                            fontSize: 10.5,
-                            fontWeight: 600,
-                            padding: "1px 7px",
-                            borderRadius: 999,
-                            backgroundColor: "#261E2F",
-                            border: "1px solid #3E2F4E",
-                            color: "#D8C2DE",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {aiStatus.tierName}
-                        </span>
-                      )}
-                    </div>
-
-                    <div
-                      style={{
-                        fontSize: 11.5,
-                        color: "#A8A2B2",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                        paddingBottom: 6,
-                        borderBottom: "1px solid #26212E",
-                      }}
-                    >
-                      {aiStatus.accountEmail || "Google Antigravity Account"}
-                    </div>
-
-                    {aiStatus.tierUpgradeUri && (
-                      <button
-                        type="button"
-                        onClick={() => api.aiOpenExternalUrl(aiStatus.tierUpgradeUri!).catch(() => {})}
-                        className="folium-focus-ring"
-                        style={{
-                          width: "100%",
-                          height: 28,
-                          padding: "0 10px",
-                          borderRadius: 6,
-                          border: "1px solid #3E2F4E",
-                          backgroundColor: "#221A2B",
-                          color: "#E4D3EA",
-                          fontSize: 11.5,
-                          fontWeight: 500,
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          cursor: "pointer",
-                        }}
-                      >
-                        <span>Manage plan</span>
-                        <ExternalLink size={12} />
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      disabled={signingOut}
-                      onClick={() => void handleSignOut()}
-                      className="folium-focus-ring"
-                      style={{
-                        width: "100%",
-                        height: 29,
-                        padding: "0 10px",
-                        borderRadius: 6,
-                        border: "1px solid #35303C",
-                        backgroundColor: "#1E1D22",
-                        color: "#E6E2EC",
-                        fontSize: 11.5,
-                        fontWeight: 500,
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: 6,
-                        cursor: signingOut ? "wait" : "pointer",
-                      }}
-                    >
-                      {signingOut ? <Loader2 size={12} className="lucide-spin" /> : <LogOut size={12} />}
-                      {signingOut ? "Signing Out..." : "Sign Out"}
-                    </button>
-                  </div>
-                )}
-              </div>
             </div>
 
             {/* Saved Chat History Popover */}
@@ -2366,6 +2190,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                   <span>Chat History</span>
                   <button
                     type="button"
+                    className="icon-hover-btn"
                     aria-label="Close history"
                     onClick={() => setHistoryOpen(false)}
                     style={{
@@ -2396,6 +2221,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                       return (
                         <div
                           key={chat.id}
+                          className={`folium-row-hover${active ? " icon-hover-btn--active" : ""}`}
                           onClick={() => void handleSelectChat(chat.id)}
                           style={{
                             display: "flex",
@@ -2429,6 +2255,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
 
                           <button
                             type="button"
+                            className="icon-hover-btn icon-hover-btn--danger"
                             title="Delete chat"
                             aria-label={`Delete chat ${chat.title}`}
                             onClick={(e) => void handleDeleteChat(e, chat.id)}
@@ -2481,6 +2308,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
               </div>
               <button
                 type="button"
+                className="icon-hover-btn"
                 aria-label="Dismiss notice"
                 onClick={() => setPermissionNotice(null)}
                 style={{
@@ -2574,7 +2402,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                         setInputText(qa);
                         void sendPromptText(qa);
                       }}
-                      className="folium-focus-ring"
+                      className="icon-hover-box folium-focus-ring"
                       style={{
                         height: 24,
                         padding: "0 9px",
@@ -2597,6 +2425,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                 {hiddenCount > 0 && (
                   <button
                     type="button"
+                    className="icon-hover-box folium-focus-ring"
                     onClick={() => setVisibleLimit((v) => v + VISIBLE_MSG_STEP)}
                     style={{
                       alignSelf: "center",
@@ -2675,6 +2504,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                           {ageLabel && <span>{ageLabel}</span>}
                           <button
                             type="button"
+                            className="icon-hover-btn folium-focus-ring"
                             onClick={() => handleCopyMessage(msg.id, msg.text)}
                             title={copied ? "Copied" : "Copy message"}
                             aria-label="Copy user message"
@@ -2693,6 +2523,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                           </button>
                           <button
                             type="button"
+                            className="icon-hover-btn folium-focus-ring"
                             disabled={!turnHasAppliedEdits}
                             onClick={() => onUndoTurn?.(subsequentUserIds)}
                             title={
@@ -2804,6 +2635,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                             <button
                               type="button"
+                              className="folium-text-hover"
                               onClick={() =>
                                 setExpandedChains((prev) => ({
                                   ...prev,
@@ -2858,6 +2690,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                                       <div key={entry.id} style={{ fontSize: 11.5 }}>
                                         <button
                                           type="button"
+                                          className="folium-text-hover"
                                           onClick={() =>
                                             setExpandedThoughts((prev) => ({
                                               ...prev,
@@ -2914,6 +2747,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                                     <div key={entry.id} style={{ fontSize: 11.5 }}>
                                       <button
                                         type="button"
+                                        className="folium-text-hover"
                                         onClick={() =>
                                           setExpandedTools((prev) => ({
                                             ...prev,
@@ -3065,6 +2899,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
 
                             <button
                               type="button"
+                              className="icon-hover-box"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onOpenReviewChanges?.({
@@ -3115,6 +2950,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                                 <button
                                   key={cn.id}
                                   type="button"
+                                  className="folium-row-hover"
                                   onClick={() =>
                                     onOpenReviewChanges?.({
                                       title: `${rawTurnChanges.length} ${
@@ -3202,6 +3038,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                         >
                           <button
                             type="button"
+                            className="icon-hover-btn folium-focus-ring"
                             onClick={() => handleCopyMessage(msg.id, msg.text)}
                             title={agentCopied ? "Copied" : "Copy response"}
                             aria-label="Copy response"
@@ -3281,6 +3118,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                         >
                           <button
                             type="button"
+                            className="folium-text-hover"
                             onClick={() =>
                               onSelectProposalTarget
                                 ? onSelectProposalTarget(prop.plan.topicId, prop.plan.section)
@@ -3356,7 +3194,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                               type="button"
                               disabled={isStale}
                               onClick={() => onAcceptProposal(prop.id)}
-                              className="folium-focus-ring"
+                              className="folium-ai-inline-accept folium-focus-ring"
                               style={{
                                 height: 21,
                                 padding: "0 7px",
@@ -3374,7 +3212,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                             <button
                               type="button"
                               onClick={() => onRejectProposal(prop.id)}
-                              className="folium-focus-ring"
+                              className="icon-hover-btn folium-focus-ring"
                               style={{
                                 height: 21,
                                 padding: "0 6px",
@@ -3409,6 +3247,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                   <button
                     type="button"
                     data-testid="working-changes-expand-btn"
+                    className="folium-text-hover"
                     onClick={() => setWorkingChangesExpanded((v) => !v)}
                     style={{
                       border: "none",
@@ -3446,7 +3285,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                     <button
                       type="button"
                       onClick={onRejectAllProposals}
-                      className="folium-focus-ring"
+                      className="icon-hover-btn folium-focus-ring"
                       style={{
                         height: 21,
                         padding: "0 7px",
@@ -3463,7 +3302,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                     <button
                       type="button"
                       onClick={onAcceptAllProposals}
-                      className="folium-focus-ring"
+                      className="icon-hover-box icon-hover-box--active folium-focus-ring"
                       style={{
                         height: 21,
                         padding: "0 8px",
@@ -3539,7 +3378,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                     type="button"
                     onClick={toggleAllNotesScope}
                     title="Click to switch between All Notes workspace access and focused active note"
-                    className="folium-focus-ring"
+                    className="icon-hover-box folium-focus-ring"
                     style={{
                       height: 20,
                       padding: "0 7px",
@@ -3668,7 +3507,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                       setUsageViewOpen(false);
                     }}
                     title="Choose Antigravity model"
-                    className="folium-focus-ring"
+                    className={`icon-hover-box folium-focus-ring${modelMenuOpen ? " icon-hover-box--active" : ""}`}
                     style={{
                       height: 22,
                       maxWidth: 185,
@@ -3716,7 +3555,8 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                         borderRadius: 8,
                         boxShadow: "0 12px 30px rgba(0, 0, 0, 0.72)",
                         zIndex: 90,
-                        overflow: "hidden",
+                        maxHeight: "min(560px, calc(100vh - 140px))",
+                        overflowY: "auto",
                       }}
                     >
                       {usageViewOpen ? (
@@ -3731,6 +3571,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                           >
                             <button
                               type="button"
+                              className="folium-text-hover"
                               onClick={() => setUsageViewOpen(false)}
                               style={{
                                 border: "none",
@@ -3753,6 +3594,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                             </button>
                             <button
                               type="button"
+                              className="icon-hover-btn"
                               onClick={() => void handleRefreshModels()}
                               title="Refresh status"
                               style={{
@@ -3821,6 +3663,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
 
                           <button
                             type="button"
+                            className="icon-hover-box icon-hover-box--active"
                             onClick={() => openExternalAntigravityUrl(upgradeUrl)}
                             style={{
                               width: "100%",
@@ -3859,6 +3702,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                             </span>
                             <button
                               type="button"
+                              className="icon-hover-btn"
                               aria-label="Refresh available models"
                               title="Refresh available models & tier from Antigravity"
                               onClick={() => void handleRefreshModels()}
@@ -3896,6 +3740,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                               return (
                                 <div key={m.modelId}>
                                   <div
+                                    className={`folium-row-hover${selected ? " icon-hover-btn--active" : ""}`}
                                     style={{
                                       display: "flex",
                                       alignItems: "center",
@@ -3941,6 +3786,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                                     <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                                       <button
                                         type="button"
+                                        className="icon-hover-btn"
                                         aria-label={`Model info for ${m.name}`}
                                         title={
                                           meta
@@ -4062,6 +3908,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                                       >
                                         <button
                                           type="button"
+                                          className="icon-hover-btn"
                                           aria-label={`Model info for ${m.name}`}
                                           title={`Unavailable on ${aiStatus.tierName || "current plan"}. ${m.planRequirement}`}
                                           onClick={() =>
@@ -4082,6 +3929,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                                         </button>
                                         <button
                                           type="button"
+                                          className="icon-hover-btn"
                                           onClick={() => openExternalAntigravityUrl(upgradeUrl)}
                                           title={`Upgrade plan to unlock ${m.name}`}
                                           style={{
@@ -4131,6 +3979,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                           <div style={{ borderTop: "1px solid #2A2431", padding: "3px 4px" }}>
                             <button
                               type="button"
+                              className="icon-hover-btn"
                               onClick={() => setUsageViewOpen(true)}
                               style={{
                                 width: "100%",
@@ -4196,6 +4045,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
 
                             <button
                               type="button"
+                              className="icon-hover-box icon-hover-box--active"
                               onClick={() => openExternalAntigravityUrl(upgradeUrl)}
                               style={{
                                 height: 24,
@@ -4212,6 +4062,144 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                             >
                               Upgrade
                             </button>
+                          </div>
+
+                          {/* Account Settings & Sign Out / Sign In below Pro Trial */}
+                          <div
+                            style={{
+                              borderTop: "1px solid #2A2431",
+                              backgroundColor: "#121016",
+                              padding: "8px 10px 9px",
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 7,
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 8,
+                              }}
+                            >
+                              <div
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: 6,
+                                  minWidth: 0,
+                                  flex: 1,
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    width: 6,
+                                    height: 6,
+                                    borderRadius: "50%",
+                                    backgroundColor: aiStatus.authenticated ? "#a3be8c" : "#ebcb8b",
+                                    flexShrink: 0,
+                                  }}
+                                />
+                                <span
+                                  title={aiStatus.accountEmail || undefined}
+                                  style={{
+                                    fontSize: 11,
+                                    color: "#A8A2B2",
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  {aiStatus.authenticated
+                                    ? aiStatus.accountEmail || "Signed in"
+                                    : "Not signed in"}
+                                </span>
+                              </div>
+                              {aiStatus.tierUpgradeUri && (
+                                <button
+                                  type="button"
+                                  className="folium-text-hover"
+                                  onClick={() => openExternalAntigravityUrl(aiStatus.tierUpgradeUri!)}
+                                  title="Manage Antigravity plan"
+                                  style={{
+                                    border: "none",
+                                    background: "transparent",
+                                    padding: 0,
+                                    color: "#9E82A8",
+                                    fontSize: 10.5,
+                                    cursor: "pointer",
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: 3,
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  <span>Plan</span>
+                                  <ExternalLink size={10} />
+                                </button>
+                              )}
+                            </div>
+
+                            {aiStatus.authenticated ? (
+                              <button
+                                type="button"
+                                disabled={signingOut}
+                                onClick={() => void handleSignOut()}
+                                className="icon-hover-box folium-focus-ring"
+                                style={{
+                                  width: "100%",
+                                  height: 27,
+                                  padding: "0 10px",
+                                  borderRadius: 5,
+                                  border: "1px solid #35303C",
+                                  backgroundColor: "#1D1B22",
+                                  color: "#E6E2EC",
+                                  fontSize: 11,
+                                  fontWeight: 500,
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  gap: 6,
+                                  cursor: signingOut ? "wait" : "pointer",
+                                }}
+                              >
+                                {signingOut ? (
+                                  <Loader2 size={11.5} className="lucide-spin" />
+                                ) : (
+                                  <LogOut size={11.5} />
+                                )}
+                                {signingOut ? "Signing Out..." : "Sign Out"}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setModelMenuOpen(false);
+                                  void handleSignIn();
+                                }}
+                                className="icon-hover-box icon-hover-box--active folium-focus-ring"
+                                style={{
+                                  width: "100%",
+                                  height: 27,
+                                  padding: "0 10px",
+                                  borderRadius: 5,
+                                  border: "1px solid #4E3764",
+                                  backgroundColor: "#2D2036",
+                                  color: "#FFFFFF",
+                                  fontSize: 11,
+                                  fontWeight: 600,
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  gap: 6,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                <LogIn size={11.5} />
+                                Sign In
+                              </button>
+                            )}
                           </div>
                         </>
                       )}
@@ -4251,7 +4239,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                     onClick={() => api.aiCancelPrompt().catch(() => {})}
                     title="Stop response"
                     aria-label="Stop response"
-                    className="folium-focus-ring"
+                    className="icon-hover-box icon-hover-box--danger folium-focus-ring"
                     style={{
                       width: 26,
                       height: 26,
@@ -4275,7 +4263,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                     onClick={() => void sendPromptText(inputText)}
                     title="Send (Enter)"
                     aria-label="Send message"
-                    className="folium-focus-ring"
+                    className="icon-hover-box icon-hover-box--active folium-focus-ring"
                     style={{
                       width: 26,
                       height: 26,
