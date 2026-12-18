@@ -19,6 +19,7 @@ import {
   AlignRight,
   Bold,
   BookOpen,
+  Check,
   CheckSquare,
   ClipboardPaste,
   Code,
@@ -75,6 +76,7 @@ import {
   AiProposalHighlight,
   setEditorAiHighlightRanges,
   type AiInlineReviewCallbacks,
+  type AppliedRemovedChunk,
   type HighlightRange,
   type InlineReviewHunk,
 } from "../lib/aiProposalHighlightExtension";
@@ -110,10 +112,10 @@ import type {
   TopicNode,
 } from "../types";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
-import type { ReviewChangesSession, StagedProposal } from "./AntigravityPanel";
+import type { ReviewChangesSession, StagedProposal, TurnChangedNote } from "./AntigravityPanel";
 import type { OutlineEntry } from "./KnowledgePanel";
 import { buildSubtopicsTreeMarkdown, ModuleSubtopicsView } from "./ModuleSubtopicsView";
-import { ReviewChangesView } from "./ReviewChangesView";
+import { buildLineDiffRows, RawMarkdownDiffBody } from "./ReviewChangesView";
 import { SidebarResizer } from "./SidebarResizer";
 
 const SECTION_ITEMS: { key: SectionType; label: string; icon: React.ReactNode }[] = [
@@ -681,6 +683,7 @@ export const NoteEditorView: React.FC<Props> = React.memo(({
   const columnMenuRef = useRef<HTMLDivElement | null>(null);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const rawTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const rawDiffPaneRef = useRef<HTMLDivElement | null>(null);
   const rawHighlightRef = useRef<HTMLDivElement | null>(null);
   const rawHighlightInnerRef = useRef<HTMLDivElement | null>(null);
   const rawGutterRef = useRef<HTMLDivElement | null>(null);
@@ -719,6 +722,40 @@ export const NoteEditorView: React.FC<Props> = React.memo(({
       : section;
   const effectiveSectionRef = useRef<StorageSectionType>(effectiveSection);
   const isReadOnlyModuleSubtopicsRef = useRef<boolean>(isReadOnlyModuleSubtopics);
+  const reviewSessionRef = useRef<ReviewChangesSession | null>(reviewSession);
+  reviewSessionRef.current = reviewSession;
+
+  const activeReviewItem: TurnChangedNote | null = useMemo(() => {
+    if (!reviewSession || activeTopicId === null) return null;
+    return (
+      reviewSession.items.find(
+        (it) => it.topicId === activeTopicId && it.section === effectiveSection,
+      ) ?? null
+    );
+  }, [reviewSession, activeTopicId, effectiveSection]);
+
+  const activePendingDiffItem = useMemo(() => {
+    if (activeTopicId === null) return null;
+    const p = proposals.find(
+      (prop) =>
+        prop.status === "pending" &&
+        prop.plan.topicId === activeTopicId &&
+        prop.plan.section === effectiveSection,
+    );
+    if (!p) return null;
+    return {
+      beforeMarkdown: p.plan.beforeMarkdown,
+      afterMarkdown: p.plan.afterMarkdown,
+      diffRemoved: p.plan.diffRemoved,
+      diffAdded: p.plan.diffAdded,
+      additions: p.plan.diffAdded.length,
+      deletions: p.plan.diffRemoved.length,
+      proposalId: p.id,
+    };
+  }, [proposals, activeTopicId, effectiveSection]);
+
+  const rawDiffSource = activeReviewItem ?? activePendingDiffItem;
+  const showRawDiffView = Boolean(rawDiffSource);
   const noteCacheRef = useRef<Map<string, string>>(new Map());
   const currentLoadKey =
     activeTopicId !== null && !isReadOnlyModuleSubtopics
@@ -839,7 +876,7 @@ export const NoteEditorView: React.FC<Props> = React.memo(({
       if (settleTimer !== null) window.clearTimeout(settleTimer);
       obs.disconnect();
     };
-  }, [viewMode, splitRatio]);
+  }, [viewMode, splitRatio, showRawDiffView]);
 
   useEffect(() => {
     onOverlayOpenChange?.(showColumnMenu);
@@ -1439,7 +1476,144 @@ export const NoteEditorView: React.FC<Props> = React.memo(({
             stale: Boolean(item.stale),
           });
         }
-        setEditorAiHighlightRanges(ed, { hunks, callbacks });
+
+        const appliedAddedRanges: HighlightRange[] = [];
+        const appliedRemovedChunks: AppliedRemovedChunk[] = [];
+        const revItem = reviewSessionRef.current?.items.find(
+          (it) => it.topicId === tId && it.section === sec,
+        );
+        const hasPendingForActive = hunks.length > 0;
+        if (
+          revItem &&
+          !hasPendingForActive &&
+          revItem.beforeMarkdown !== undefined &&
+          revItem.afterMarkdown !== undefined
+        ) {
+          const curMap = tiptapJsonToMarkdownWithLineMap(ed.getJSON());
+          const normalizeCmp = (s: string) => s.replace(/\r\n/g, "\n").trimEnd();
+          if (normalizeCmp(curMap.markdown) !== normalizeCmp(revItem.beforeMarkdown)) {
+            const diffRows = buildLineDiffRows(
+              revItem.beforeMarkdown,
+              curMap.markdown,
+              revItem.diffRemoved,
+              revItem.diffAdded,
+            );
+            const addedLines0 = new Set<number>();
+            for (const row of diffRows) {
+              if (row.kind === "added" && row.text.trim() !== "") {
+                addedLines0.add(row.newLine - 1);
+              }
+            }
+            const addedBlockIndexSet = new Set<number>();
+            for (let bi = 0; bi < curMap.blockLineRanges.length && bi < blockRanges.length; bi++) {
+              const lr = curMap.blockLineRanges[bi];
+              let touched = false;
+              for (let ln = lr.startLine; ln <= lr.endLine; ln++) {
+                if (addedLines0.has(ln)) {
+                  touched = true;
+                  break;
+                }
+              }
+              if (touched) {
+                addedBlockIndexSet.add(bi);
+                appliedAddedRanges.push(blockRanges[bi]);
+              }
+            }
+
+            const beforeLines = revItem.beforeMarkdown.replace(/\r\n/g, "\n").split("\n");
+            const groupedRemovedByPos = new Map<
+              number,
+              { minOld: number; maxOld: number; lines: string[] }
+            >();
+            let ri = 0;
+            while (ri < diffRows.length) {
+              if (diffRows[ri].kind !== "removed") {
+                ri++;
+                continue;
+              }
+              const runStartIdx = ri;
+              const removedLines: string[] = [];
+              let minOld = Infinity;
+              let maxOld = 0;
+              while (ri < diffRows.length && diffRows[ri].kind === "removed") {
+                const rr = diffRows[ri] as { kind: "removed"; oldLine: number; text: string };
+                removedLines.push(rr.text);
+                minOld = Math.min(minOld, rr.oldLine);
+                maxOld = Math.max(maxOld, rr.oldLine);
+                ri++;
+              }
+              if (!removedLines.join("\n").trim()) continue;
+
+              // If the preceding row lies inside an added/modified block (e.g. Answer row inside a Q&A card),
+              // keep this removed run anchored to that same block instead of splitting below it.
+              let anchorBlockIdx: number | null = null;
+              if (runStartIdx > 0 && diffRows[runStartIdx - 1].kind !== "removed") {
+                const prevRow = diffRows[runStartIdx - 1] as { newLine: number };
+                const prevNew0 = prevRow.newLine - 1;
+                const prevIdx = curMap.blockLineRanges.findIndex(
+                  (lr) => lr.startLine <= prevNew0 && prevNew0 <= lr.endLine,
+                );
+                if (prevIdx >= 0 && addedBlockIndexSet.has(prevIdx)) {
+                  anchorBlockIdx = prevIdx;
+                }
+              }
+
+              let insertPos = docSize;
+              if (anchorBlockIdx !== null && anchorBlockIdx < blockRanges.length) {
+                insertPos = blockRanges[anchorBlockIdx].from;
+              } else {
+                let anchorNewLine0: number | null = null;
+                for (let k = ri; k < diffRows.length; k++) {
+                  const dk = diffRows[k];
+                  if (dk.kind !== "removed") {
+                    anchorNewLine0 = dk.newLine - 1;
+                    break;
+                  }
+                }
+                if (anchorNewLine0 !== null) {
+                  const targetIdx = curMap.blockLineRanges.findIndex(
+                    (lr) => lr.endLine >= anchorNewLine0!,
+                  );
+                  if (targetIdx >= 0 && targetIdx < blockRanges.length) {
+                    insertPos = blockRanges[targetIdx].from;
+                  }
+                }
+              }
+
+              const existing = groupedRemovedByPos.get(insertPos);
+              if (existing) {
+                existing.minOld = Math.min(existing.minOld, minOld);
+                existing.maxOld = Math.max(existing.maxOld, maxOld);
+                existing.lines = beforeLines.slice(existing.minOld - 1, existing.maxOld);
+              } else {
+                groupedRemovedByPos.set(insertPos, {
+                  minOld,
+                  maxOld,
+                  lines: removedLines,
+                });
+              }
+            }
+
+            let chunkCounter = 0;
+            for (const [insertPos, grp] of groupedRemovedByPos.entries()) {
+              const removedMd = grp.lines.join("\n").trim();
+              if (!removedMd) continue;
+              appliedRemovedChunks.push({
+                pos: insertPos,
+                markdown: removedMd,
+                section: revItem.section,
+                key: `ai-applied-rem-${revItem.id}-${chunkCounter++}-${insertPos}`,
+              });
+            }
+          }
+        }
+
+        setEditorAiHighlightRanges(ed, {
+          hunks,
+          callbacks,
+          appliedAddedRanges,
+          appliedRemovedChunks,
+        });
       },
       switchToSection: (targetSec: string) => {
         if (targetSec === "OVERVIEW" || targetSec === "SUBTOPICS") {
@@ -1572,7 +1746,7 @@ export const NoteEditorView: React.FC<Props> = React.memo(({
       latestPendingReviewRef.current.proposals,
       latestPendingReviewRef.current.callbacks,
     );
-  }, [loadedKey, aiEditorBridgeRef]);
+  }, [loadedKey, aiEditorBridgeRef, reviewSession]);
 
   useLayoutEffect(() => {
     if (!editor || activeTopicId === null) {
@@ -3020,10 +3194,10 @@ ${body}
   }, []);
 
   const buildScrollAnchors = useCallback(() => {
-    const ta = rawTextareaRef.current;
+    const rawEl = rawTextareaRef.current ?? rawDiffPaneRef.current;
     const canvas = canvasScrollRef.current;
-    if (!ta || !canvas) return null;
-    const maxRaw = Math.max(0, ta.scrollHeight - ta.clientHeight);
+    if (!rawEl || !canvas) return null;
+    const maxRaw = Math.max(0, rawEl.scrollHeight - rawEl.clientHeight);
     const maxCanvas = Math.max(0, canvas.scrollHeight - canvas.clientHeight);
 
     const pm = canvas.querySelector(".ProseMirror");
@@ -3043,12 +3217,32 @@ ${body}
       };
     });
 
+    let topPxByLine = rawLineMetricsRef.current.tops;
+    let heightPxByLine = rawLineMetricsRef.current.heights;
+    if (!rawTextareaRef.current && rawDiffPaneRef.current) {
+      const diffEl = rawDiffPaneRef.current;
+      const diffRect = diffEl.getBoundingClientRect();
+      const lineNodes = diffEl.querySelectorAll<HTMLElement>("[data-diff-new-line]");
+      const tops: number[] = [];
+      const heights: number[] = [];
+      lineNodes.forEach((row) => {
+        const ln = Number(row.getAttribute("data-diff-new-line"));
+        if (!Number.isFinite(ln) || ln < 1) return;
+        const r = row.getBoundingClientRect();
+        const idx0 = ln - 1;
+        tops[idx0] = r.top - diffRect.top + diffEl.scrollTop;
+        heights[idx0] = r.height || 20;
+      });
+      topPxByLine = tops;
+      heightPxByLine = heights;
+    }
+
     return computeScrollAnchors({
       maxRaw,
       maxCanvas,
       ranges: blockLineRangesRef.current,
-      topPxByLine: rawLineMetricsRef.current.tops,
-      heightPxByLine: rawLineMetricsRef.current.heights,
+      topPxByLine,
+      heightPxByLine,
       blockRects,
       defaultLineHeight: RAW_LINE_HEIGHT,
     });
@@ -3079,27 +3273,47 @@ ${body}
     );
   }, [acquireScrollLock, buildScrollAnchors]);
 
-  const handleCanvasScroll = useCallback(() => {
-    if (viewModeRef.current !== "split" || scrollLockRef.current.source === "raw") return;
-    const ta = rawTextareaRef.current;
+  const handleRawDiffScroll = useCallback(() => {
+    const diffPane = rawDiffPaneRef.current;
+    if (!diffPane) return;
+    if (viewModeRef.current !== "split" || scrollLockRef.current.source === "canvas") return;
     const canvas = canvasScrollRef.current;
     const info = buildScrollAnchors();
-    if (!ta || !canvas || !info || info.maxRaw <= 0 || info.maxCanvas <= 0) return;
+    if (!canvas || !info || info.maxRaw <= 0 || info.maxCanvas <= 0) return;
+
+    acquireScrollLock("raw");
+    canvas.scrollTop = mapScrollPosition(
+      diffPane.scrollTop,
+      info.anchors,
+      "rawToCanvas",
+      info.maxRaw,
+      info.maxCanvas,
+    );
+  }, [acquireScrollLock, buildScrollAnchors]);
+
+  const handleCanvasScroll = useCallback(() => {
+    if (viewModeRef.current !== "split" || scrollLockRef.current.source === "raw") return;
+    const rawEl = rawTextareaRef.current ?? rawDiffPaneRef.current;
+    const canvas = canvasScrollRef.current;
+    const info = buildScrollAnchors();
+    if (!rawEl || !canvas || !info || info.maxRaw <= 0 || info.maxCanvas <= 0) return;
 
     acquireScrollLock("canvas");
-    ta.scrollTop = mapScrollPosition(
+    rawEl.scrollTop = mapScrollPosition(
       canvas.scrollTop,
       info.anchors,
       "canvasToRaw",
       info.maxRaw,
       info.maxCanvas,
     );
-    if (rawHighlightRef.current) {
-      rawHighlightRef.current.scrollTop = ta.scrollTop;
-      rawHighlightRef.current.scrollLeft = ta.scrollLeft;
-    }
-    if (rawGutterRef.current) {
-      rawGutterRef.current.scrollTop = ta.scrollTop;
+    if (rawTextareaRef.current) {
+      if (rawHighlightRef.current) {
+        rawHighlightRef.current.scrollTop = rawEl.scrollTop;
+        rawHighlightRef.current.scrollLeft = rawEl.scrollLeft;
+      }
+      if (rawGutterRef.current) {
+        rawGutterRef.current.scrollTop = rawEl.scrollTop;
+      }
     }
   }, [acquireScrollLock, buildScrollAnchors]);
 
@@ -3430,60 +3644,10 @@ ${body}
               </div>
             );
           })}
-          {reviewSession && (
-            <div
-              key="__review__"
-              data-testid="review-editor-tab"
-              onClick={() => onActivateReviewTab?.()}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                padding: "0 8px 0 12px",
-                backgroundColor: reviewActive ? "#2D2036" : "#121212",
-                borderRight: "1px solid #2a2a2a",
-                color: reviewActive ? "#B48EAD" : "#FFFFFF",
-                cursor: "pointer",
-                fontSize: 13,
-                fontWeight: reviewActive ? 600 : 400,
-                minWidth: 96,
-                maxWidth: 160,
-                flexShrink: 0,
-              }}
-            >
-              <FileDiff size={13} style={{ color: "#B48EAD", flexShrink: 0 }} />
-              <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                Review
-              </span>
-              <button
-                type="button"
-                aria-label="Close Review tab"
-                className="icon-hover-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onCloseReviewTab?.();
-                }}
-                style={{
-                  width: 18,
-                  height: 18,
-                  border: "none",
-                  background: "transparent",
-                  color: "#777777",
-                  cursor: "pointer",
-                  padding: 0,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          )}
         </div>
 
         {/* VS Code-style Editor Mode Buttons (Canvas Preview / Raw Markdown / Split View) */}
-        {activeTopic && !reviewActive && (
+        {activeTopic && (
           <div
             style={{
               display: "flex",
@@ -3563,22 +3727,11 @@ ${body}
         )}
       </div>
 
-      {reviewActive && reviewSession && (
-        <ReviewChangesView
-          session={reviewSession}
-          proposals={proposals}
-          onAcceptProposal={onAcceptProposal}
-          onRejectProposal={onRejectProposal}
-          onOpenNote={(tid, sec) => onOpenReviewNote?.(tid, sec)}
-          onClose={() => onCloseReviewTab?.()}
-        />
-      )}
-
       <div
         style={{
           flex: 1,
           minHeight: 0,
-          display: reviewActive && reviewSession ? "none" : "flex",
+          display: "flex",
           flexDirection: "column",
           overflow: "hidden",
         }}
@@ -4279,6 +4432,144 @@ ${body}
             </div>
           )}
 
+          {/* In-Tab Review Changes Banner (preserves H1-H6 toolbar + Canvas / Raw / Split switcher) */}
+          {reviewSession && reviewSession.items.length > 0 && (
+            <div
+              data-testid="review-changes-banner"
+              style={{
+                padding: "5px 14px",
+                backgroundColor: "#17141C",
+                borderBottom: "1px solid #30263D",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+                fontSize: 11.5,
+                flexShrink: 0,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", minWidth: 0, flex: 1 }}>
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 5,
+                    color: "#D8C2DE",
+                    fontWeight: 600,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  <FileDiff size={13} color="#B48EAD" />
+                  <span>Review Changes</span>
+                </span>
+                <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap", minWidth: 0 }}>
+                  {reviewSession.items.map((it) => {
+                    const isHere = it.topicId === activeTopicId && it.section === effectiveSection;
+                    return (
+                      <button
+                        key={it.id}
+                        type="button"
+                        className={`icon-hover-box${isHere ? " icon-hover-box--active" : ""}`}
+                        onClick={() => onOpenReviewNote?.(it.topicId, it.section)}
+                        title={`${it.notePath} (${it.section})`}
+                        style={{
+                          height: 22,
+                          padding: "0 7px",
+                          borderRadius: 4,
+                          border: isHere ? "1px solid #6E4A84" : "1px solid #2D2634",
+                          backgroundColor: isHere ? "#2D2036" : "#1C1921",
+                          color: isHere ? "#F3ECFA" : "#C5BED0",
+                          fontSize: 11,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 5,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <span style={{ fontWeight: isHere ? 600 : 500 }}>{it.noteTitle}</span>
+                        <span style={{ fontSize: 10, color: "#9C92AA" }}>{it.section}</span>
+                        <span style={{ fontSize: 10.5, color: "#88c070" }}>+{it.additions}</span>
+                        <span style={{ fontSize: 10.5, color: "#e8929a" }}>-{it.deletions}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                {activePendingDiffItem && onAcceptProposal && onRejectProposal && (
+                  <>
+                    <button
+                      type="button"
+                      className="folium-ai-inline-accept"
+                      onClick={() => onAcceptProposal(activePendingDiffItem.proposalId)}
+                      style={{
+                        height: 22,
+                        padding: "0 8px",
+                        borderRadius: 4,
+                        border: "1px solid rgba(156, 204, 44, 0.45)",
+                        backgroundColor: "rgba(155, 185, 85, 0.22)",
+                        color: "#e6f5d0",
+                        fontSize: 11,
+                        fontWeight: 600,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <Check size={11} />
+                      Accept
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-hover-box"
+                      onClick={() => onRejectProposal(activePendingDiffItem.proposalId)}
+                      style={{
+                        height: 22,
+                        padding: "0 8px",
+                        borderRadius: 4,
+                        border: "1px solid #35303F",
+                        backgroundColor: "#211E27",
+                        color: "#CCC6D4",
+                        fontSize: 11,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <X size={11} />
+                      Reject
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="icon-hover-btn"
+                  title="Close Review Changes"
+                  aria-label="Close Review Changes"
+                  onClick={() => onCloseReviewTab?.()}
+                  style={{
+                    width: 24,
+                    height: 22,
+                    border: "none",
+                    borderRadius: 4,
+                    background: "transparent",
+                    color: "#9E98A8",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Editor / Split Area: Canvas Preview (Left) + Raw Markdown (Right) */}
           <div
             ref={splitContainerRef}
@@ -4412,41 +4703,72 @@ ${body}
                     fontSize: 10.5,
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, whiteSpace: "nowrap" }}>
                     <span style={{ color: "#B48EAD", fontWeight: 700, letterSpacing: 0.6 }}>
-                      RAW MARKDOWN
+                      {showRawDiffView ? "RAW MARKDOWN DIFF" : "RAW MARKDOWN"}
                     </span>
                     <span style={{ color: "#666666" }}>
-                      {isReadOnlyModuleSubtopics
-                        ? "Read-only (Auto-generated)"
-                        : isLocked
-                          ? "Read-only (Locked)"
-                          : "Live 2-way sync"}
+                      {showRawDiffView
+                        ? "Unified +/-"
+                        : isReadOnlyModuleSubtopics
+                          ? "Read-only (Auto-generated)"
+                          : isLocked
+                            ? "Read-only (Locked)"
+                            : "Live 2-way sync"}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    className="icon-hover-btn"
-                    title="Copy Raw Markdown"
-                    onClick={() => navigator.clipboard.writeText(displayedRawMarkdown).catch(() => {})}
-                    style={{
-                      height: 20,
-                      padding: "0 7px",
-                      borderRadius: 4,
-                      border: "1px solid #2c2c2c",
-                      background: "#1f1f1f",
-                      color: "#cccccc",
-                      fontSize: 10.5,
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                      cursor: "pointer",
-                    }}
-                  >
-                    <Copy size={11} /> Copy
-                  </button>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0, whiteSpace: "nowrap" }}>
+                    {showRawDiffView && rawDiffSource ? (
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 10.5, fontWeight: 600 }}>
+                        <span style={{ color: "#88c070" }}>+{rawDiffSource.additions}</span>
+                        <span style={{ color: "#e8929a" }}>-{rawDiffSource.deletions}</span>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="icon-hover-btn"
+                        title="Copy Raw Markdown"
+                        onClick={() => navigator.clipboard.writeText(displayedRawMarkdown).catch(() => {})}
+                        style={{
+                          height: 20,
+                          padding: "0 7px",
+                          borderRadius: 4,
+                          border: "1px solid #2c2c2c",
+                          background: "#1f1f1f",
+                          color: "#cccccc",
+                          fontSize: 10.5,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <Copy size={11} /> Copy
+                      </button>
+                    )}
+                  </div>
                 </div>
 
+                {showRawDiffView && rawDiffSource ? (
+                  <div
+                    ref={rawDiffPaneRef}
+                    data-testid="raw-markdown-diff-pane"
+                    onScroll={handleRawDiffScroll}
+                    style={{
+                      flex: 1,
+                      minHeight: 0,
+                      overflowY: "auto",
+                      backgroundColor: "#141414",
+                      paddingBottom: viewMode === "split" ? 120 : 24,
+                    }}
+                  >
+                    <RawMarkdownDiffBody
+                      item={rawDiffSource}
+                      sideBySide={false}
+                      fullDocument
+                    />
+                  </div>
+                ) : (
                 <div style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden", backgroundColor: "#141414", position: "relative" }}>
                   <div
                     ref={rawGutterRef}
@@ -4610,6 +4932,7 @@ ${body}
                     />
                   </div>
                 </div>
+                )}
               </div>
             )}
           </div>

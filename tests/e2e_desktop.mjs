@@ -937,10 +937,21 @@ public class E2eCaptionLagCheck {
         },
       });
       await new Promise(r => setTimeout(r, 250));
-
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
-      setter.call(taNow, (taNow.value || "") + "\\n\\nUser added a line.");
-      taNow.dispatchEvent(new Event("input", { bubbles: true }));
+      const pendingSplitRawDiffOk = Boolean(
+        document.querySelector("[data-testid='raw-markdown-diff-pane']")?.textContent?.includes("Second proposal text."),
+      );
+      const topLevelPs = Array.from(document.querySelectorAll(".ProseMirror > p"));
+      const pmEditTarget = topLevelPs[topLevelPs.length - 1];
+      if (pmEditTarget && pm) {
+        pm.focus();
+        const rng = document.createRange();
+        rng.selectNodeContents(pmEditTarget);
+        rng.collapse(false);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(rng);
+        document.execCommand("insertText", false, " User added a line.");
+      }
       await new Promise(r => setTimeout(r, 500));
 
       const agText = document.getElementById("folium-right-panel-antigravity")?.textContent || "";
@@ -954,6 +965,7 @@ public class E2eCaptionLagCheck {
 
       return JSON.stringify({
         undoRestored: afterUndoText.includes("Target paragraph to revise cleanly.") && !afterUndoText.includes("Revised paragraph by Antigravity AI."),
+        pendingSplitRawDiffOk,
         staleDisabled,
       });
     })()`),
@@ -971,6 +983,7 @@ public class E2eCaptionLagCheck {
       stageAndApplyCheck.appliedOk &&
       stageAndApplyCheck.dockedCleanedUp &&
       stageAndApplyCheck.undoRestored &&
+      stageAndApplyCheck.pendingSplitRawDiffOk &&
       stageAndApplyCheck.staleDisabled,
     JSON.stringify(stageAndApplyCheck),
   );
@@ -1274,32 +1287,43 @@ public class E2eCaptionLagCheck {
           copyAgentRect.right - panelRect.left < panelRect.width / 2,
       );
 
-      // Verify "1 note changed" + Review button -> opens Review Changes tab inside main editor pane (no modal dialog)
+      // Verify "1 note changed" + Review button -> reviews inside the actual note tab without hiding toolbar/mode buttons
       const changedCard = panel?.querySelector("[data-testid='turn-changed-notes-card']");
       const changedCardOk = Boolean(changedCard && changedCard.textContent?.includes("1 note changed"));
       const reviewBtn = Array.from(changedCard?.querySelectorAll("button") || []).find(b => b.textContent?.includes("Review"));
       reviewBtn?.click();
-      await new Promise(r => setTimeout(r, 180));
+      await new Promise(r => setTimeout(r, 220));
       const noModalDialog = !document.querySelector("[role='dialog'][aria-label='Review note changes']");
-      const reviewTab = document.querySelector("[data-testid='review-editor-tab']");
-      const reviewPane = document.querySelector("[data-testid='review-changes-editor-pane']");
-      const reviewSection = reviewPane?.querySelector("[data-testid^='review-note-card-']");
-      const reviewEdgeToEdge = Boolean(
-        reviewPane &&
-          reviewSection &&
-          getComputedStyle(reviewSection).borderRadius === "0px" &&
-          Math.abs(reviewSection.getBoundingClientRect().width - reviewPane.getBoundingClientRect().width) < 4,
+      const noSeparateReviewTab = !document.querySelector("[data-testid='review-editor-tab']");
+      const reviewBanner = document.querySelector("[data-testid='review-changes-banner']");
+      const keepsViewButtonsAndToolbar = Boolean(
+        document.querySelector("button[title='Canvas Preview']") &&
+          document.querySelector("button[title='Raw Markdown Code']") &&
+          document.querySelector("button[title*='Split Screen']") &&
+          document.querySelector("button[title='Heading 1']"),
+      );
+      // Verify Raw / Split mode displays the line diff inside the same note tab
+      document.querySelector("button[title='Raw Markdown Code']")?.click();
+      await new Promise(r => setTimeout(r, 150));
+      const rawDiffPane = document.querySelector("[data-testid='raw-markdown-diff-pane']");
+      const rawDiffOk = Boolean(rawDiffPane && rawDiffPane.textContent?.includes("Added summary note."));
+      document.querySelector("button[title*='Split Screen']")?.click();
+      await new Promise(r => setTimeout(r, 150));
+      const splitHasBoth = Boolean(
+        document.querySelector(".ProseMirror") &&
+          document.querySelector("[data-testid='raw-markdown-diff-pane']"),
       );
       const reviewEditorOk = Boolean(
         noModalDialog &&
-          reviewTab &&
-          reviewPane &&
-          reviewEdgeToEdge &&
-          reviewPane.textContent?.includes("Review Changes") &&
-          reviewPane.textContent?.includes("Added summary note."),
+          noSeparateReviewTab &&
+          reviewBanner &&
+          reviewBanner.textContent?.includes("Review Changes") &&
+          keepsViewButtonsAndToolbar &&
+          rawDiffOk &&
+          splitHasBoth,
       );
-      document.querySelector("button[aria-label='Close Review tab']")?.click();
-      await new Promise(r => setTimeout(r, 120));
+      document.querySelector("button[aria-label='Close Review Changes']")?.click();
+      await new Promise(r => setTimeout(r, 150));
 
       const hasChatScrollAndUserActions = Boolean(
         scrollTopBtn &&
@@ -1592,8 +1616,12 @@ public class E2eCaptionLagCheck {
   // 17. Replaced QA card shows red deletion styling, and active AI chat restores after app reopen
   const qaDiffAndPersistCheck = JSON.parse(
     await evalJs(`(async () => {
-      // Create "History Diff Quiz" via MCP create_note inside current scope (refreshes sidebar tree!)
-      const origQaMd = "### Q: Original history MCQ?\\n\\n- (A) Iron\\n- (B) Copper\\n\\n**Answer:**\\n\\n(B) Copper";
+      // Create "History Diff Quiz" with Q1 + 12 trailing questions so full-document Review scrolling & Split sync are tested cleanly
+      const fillerQs = Array.from({ length: 12 }, (_, idx) =>
+        "### Q: Context Question " + (idx + 2) + "?\\n\\n- (A) Choice A" + (idx + 2) + "\\n- (B) Choice B" + (idx + 2) + "\\n\\n**Answer:**\\n\\n(A) Choice A" + (idx + 2)
+      ).join("\\n\\n");
+      const firstQaBlock = "### Q: Original history MCQ?\\n\\n- (A) Iron\\n- (B) Copper\\n\\n**Answer:**\\n\\n(B) Copper";
+      const origQaMd = firstQaBlock + "\\n\\n" + fillerQs;
       await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
         event: "ai://mcp-tool-call",
         payload: {
@@ -1666,6 +1694,10 @@ public class E2eCaptionLagCheck {
       await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", { event: "ai://status-changed", payload: readyPayload });
       await new Promise(r => setTimeout(r, 120));
 
+      const secondQIdx = md.indexOf("### Q: Context Question");
+      const firstQaSlice = (secondQIdx > 0 ? md.slice(0, secondQIdx) : md).trim();
+      const trailingQaSlice = secondQIdx > 0 ? md.slice(secondQIdx) : "";
+
       await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
         event: "ai://mcp-tool-call",
         payload: {
@@ -1674,7 +1706,7 @@ public class E2eCaptionLagCheck {
           arguments: {
             id: quizId,
             section: "QUESTIONS",
-            old_str: md.trim(),
+            old_str: firstQaSlice,
             new_str: "### Q: Replacement MCQ?\\n\\n- (A) Copper\\n\\n**Answer:** (A) Copper",
             base_hash: baseHash,
             summary: "Replace QA card",
@@ -1685,15 +1717,159 @@ public class E2eCaptionLagCheck {
 
       const removedCard = document.querySelector(".ProseMirror .folium-qa-card.folium-ai-diff-removed-block");
       const removedQuestion = removedCard?.querySelector(".folium-qa-question");
+      const removedBadge = removedCard?.querySelector(".folium-qa-num-badge");
+      const removedCounterInc = removedCard ? getComputedStyle(removedCard).counterIncrement : "";
+      const removedBadgeContent = removedBadge ? getComputedStyle(removedBadge, "::after").content : "";
+      const pendingRemovedNoIncrement = Boolean(
+        removedCard &&
+          removedCounterInc === "none" &&
+          removedBadgeContent.includes("\\u2014"),
+      );
       const qBg = removedQuestion ? getComputedStyle(removedQuestion).backgroundColor : "";
       const parseRgb = (s) => (s.match(/\\d+/g) || []).map(Number);
       const qRgb = parseRgb(qBg);
-      const qaCardRedOk = Boolean(removedCard && qRgb.length >= 3 && qRgb[0] > qRgb[1] + 20 && qRgb[0] > qRgb[2] + 20);
-      const hasGreenReplacement = Boolean(document.querySelector(".ProseMirror .folium-ai-inline-review"));
+      const qaCardRedOk = Boolean(removedCard && pendingRemovedNoIncrement && qRgb.length >= 3 && qRgb[0] > qRgb[1] + 20 && qRgb[0] > qRgb[2] + 20);
+      const inlineNewQaQuestion = document.querySelector(".ProseMirror .folium-ai-inline-review .folium-qa-card .folium-qa-question");
+      const inlineNewBg = inlineNewQaQuestion ? getComputedStyle(inlineNewQaQuestion).backgroundColor : "";
+      const inlineNewRgb = parseRgb(inlineNewBg);
+      const hasGreenReplacement = Boolean(
+        document.querySelector(".ProseMirror .folium-ai-inline-review") &&
+          inlineNewRgb.length >= 3 &&
+          inlineNewRgb[1] > inlineNewRgb[0] + 15 &&
+          inlineNewRgb[1] > inlineNewRgb[2] + 15,
+      );
 
-      // Reject staged edit before chat persistence check
-      const rejectBtn = document.querySelector(".ProseMirror [data-ai-inline-reject]");
-      rejectBtn?.click();
+      // Check focusing chat textarea does NOT produce a purple border, placeholder is "Ask...", default height fits 3 lines (>= 64px),
+      // and pending Split View shows RAW MARKDOWN DIFF immediately without Side / Edit Raw / Copy buttons
+      const pendingRawDiffEl = document.querySelector("[data-testid='raw-markdown-diff-pane']");
+      const pendingRawHeader = pendingRawDiffEl?.previousElementSibling;
+      const pendingHeaderBtns = Array.from(pendingRawHeader?.querySelectorAll("button") || []).map(b => (b.textContent || "").trim());
+      const pendingSplitDiffHeaderOk = Boolean(
+        pendingRawDiffEl &&
+          (pendingRawDiffEl.textContent || "").includes("Replacement MCQ") &&
+          pendingHeaderBtns.length === 0,
+      );
+      const chatBox = document.querySelector(".folium-chat-input-box");
+      const chatTa = document.querySelector("textarea[aria-label='Antigravity prompt input']");
+      chatTa?.focus();
+      await new Promise(r => setTimeout(r, 80));
+      const chatBoxStyle = chatBox ? getComputedStyle(chatBox) : null;
+      const chatPlaceholderOk = chatTa?.getAttribute("placeholder") === "Ask...";
+      const chatBoxThreeLinesOk = Boolean(chatTa && chatTa.clientHeight >= 64);
+      const noPurpleChatFocusBorder = Boolean(
+        chatBoxStyle &&
+          chatBoxStyle.borderTopColor !== "rgb(180, 142, 173)" &&
+          chatBoxStyle.boxShadow === "none",
+      );
+
+      // Accept replacement edit, save + open a chat turn referencing that change, click Review, and verify applied QA card is green with Q1 numbering + 1 coalesced Removed widget + full-doc scrollable & synchronized split diff
+      const acceptQaBtn = document.querySelector(".ProseMirror [data-ai-inline-accept]");
+      acceptQaBtn?.click();
+      await new Promise(r => setTimeout(r, 250));
+      const appliedQaMd = "### Q: Replacement MCQ?\\n\\n- (A) Copper\\n\\n**Answer:**\\n\\n(A) Copper" + (trailingQaSlice ? "\\n\\n" + trailingQaSlice : "\\n");
+      await window.__TAURI_INTERNALS__.invoke("ai_save_chat", {
+        chat: {
+          id: "e2e-qa-review-chat",
+          title: "QA Applied Review",
+          scopeModuleId: null,
+          scopeLabel: "History Diff Quiz",
+          acpSessionId: "e2e-qa-rev",
+          messagesJson: JSON.stringify([
+            { id: "qar-u1", role: "user", text: "Replace Q1" },
+            {
+              id: "qar-a1",
+              role: "assistant",
+              text: "Replaced Q1.",
+              streaming: false,
+              changedNotes: [
+                {
+                  id: "cn-qar-1",
+                  topicId: quizId,
+                  section: "QUESTIONS",
+                  noteTitle: "History Diff Quiz",
+                  notePath: "History Diff Quiz",
+                  diffType: "modified",
+                  additions: 5,
+                  deletions: 7,
+                  diffAdded: ["### Q: Replacement MCQ?", "- (A) Copper", "**Answer:**", "(A) Copper"],
+                  diffRemoved: ["### Q: Original history MCQ?", "- (A) Iron", "- (B) Copper", "**Answer:**", "(B) Copper"],
+                  beforeMarkdown: md,
+                  afterMarkdown: appliedQaMd,
+                },
+              ],
+            },
+          ]),
+          proposalsJson: "[]",
+          messageCount: 2,
+        },
+      });
+      const histOpenBtn = document.querySelector("#folium-right-panel-antigravity button[aria-label='Chat history']");
+      histOpenBtn?.click();
+      await new Promise(r => setTimeout(r, 200));
+      const histDlg1 = document.querySelector("#folium-right-panel-antigravity [role='dialog'][aria-label='Saved chats']");
+      const revChatRow = Array.from(histDlg1?.querySelectorAll("div") || [])
+        .find(d => (d.textContent || "").includes("QA Applied Review") && d.style.cursor === "pointer");
+      revChatRow?.click();
+      await new Promise(r => setTimeout(r, 250));
+      const qaReviewBtn = Array.from(document.querySelectorAll("#folium-right-panel-antigravity [data-testid='turn-changed-notes-card'] button"))
+        .find(b => b.textContent?.includes("Review"));
+      qaReviewBtn?.click();
+      await new Promise(r => setTimeout(r, 280));
+
+      const appliedAddedCard = document.querySelector(".ProseMirror .folium-qa-card.folium-ai-pending-block");
+      const appliedAddedQa = appliedAddedCard?.querySelector(".folium-qa-question");
+      const appliedRemovedCard = document.querySelector(".ProseMirror [data-ai-applied-removed] .folium-qa-card");
+      const appliedRemovedInc = appliedRemovedCard ? getComputedStyle(appliedRemovedCard).counterIncrement : "";
+      const appliedAddedInc = appliedAddedCard ? getComputedStyle(appliedAddedCard).counterIncrement : "";
+      const appliedCounterVal = appliedRemovedInc + " -> " + appliedAddedInc;
+      const qaCounterKeptQ1 = Boolean(
+        appliedRemovedCard &&
+          appliedRemovedInc === "none" &&
+          appliedAddedCard &&
+          appliedAddedInc.startsWith("folium-qa-counter"),
+      );
+      const appliedAddBg = appliedAddedQa ? getComputedStyle(appliedAddedQa).backgroundColor : "";
+      const appliedAddRgb = parseRgb(appliedAddBg);
+      const appliedRemovedBoxes = document.querySelectorAll(".ProseMirror [data-ai-applied-removed]").length;
+      const appliedQaReviewGreenOk = Boolean(
+        appliedAddedQa &&
+          appliedAddRgb.length >= 3 &&
+          appliedAddRgb[1] > appliedAddRgb[0] + 15 &&
+          appliedAddRgb[1] > appliedAddRgb[2] + 15 &&
+          appliedRemovedBoxes === 1,
+      );
+
+      // Verify full-file scrollable raw diff pane, clean diff header (no Side/Edit Raw/Copy), & synchronized Split scroll in Review mode
+      const rawDiffEl = document.querySelector("[data-testid='raw-markdown-diff-pane']");
+      const rawDiffHeader = rawDiffEl?.previousElementSibling;
+      const rawDiffHeaderBtns = Array.from(rawDiffHeader?.querySelectorAll("button") || []).map(b => (b.textContent || "").trim());
+      const rawDiffCleanHeaderOk = Boolean(rawDiffHeader && rawDiffHeaderBtns.length === 0);
+      const rawDiffFullDocOk = Boolean(
+        rawDiffEl &&
+          rawDiffCleanHeaderOk &&
+          rawDiffEl.scrollHeight > rawDiffEl.clientHeight + 80 &&
+          !(rawDiffEl.textContent || "").includes("unchanged line") &&
+          (rawDiffEl.textContent || "").includes("Context Question 13"),
+      );
+      const pmHostCanvas = Array.from(document.querySelectorAll("div")).find(
+        d => d.querySelector(".ProseMirror") && getComputedStyle(d).overflowY === "auto" && d.scrollHeight > d.clientHeight + 80,
+      );
+      let splitReviewSyncOk = false;
+      if (pmHostCanvas && rawDiffEl) {
+        pmHostCanvas.scrollTop = Math.round((pmHostCanvas.scrollHeight - pmHostCanvas.clientHeight) * 0.55);
+        pmHostCanvas.dispatchEvent(new Event("scroll"));
+        await new Promise(r => setTimeout(r, 120));
+        const rawAfterCanvas = rawDiffEl.scrollTop;
+
+        rawDiffEl.scrollTop = 0;
+        rawDiffEl.dispatchEvent(new Event("scroll"));
+        await new Promise(r => setTimeout(r, 120));
+        const canvasAfterRaw = pmHostCanvas.scrollTop;
+
+        splitReviewSyncOk = rawAfterCanvas > 80 && canvasAfterRaw < pmHostCanvas.scrollHeight * 0.15;
+      }
+
+      document.querySelector("button[aria-label='Close Review Changes']")?.click();
       await new Promise(r => setTimeout(r, 150));
 
       // Save a long multi-turn chat, select it, scroll to a mid-chat offset, and verify persistence
@@ -1750,6 +1926,18 @@ public class E2eCaptionLagCheck {
         qaCardRedOk,
         qBg,
         hasGreenReplacement,
+        inlineNewBg,
+        appliedQaReviewGreenOk,
+        appliedCounterVal,
+        qaCounterKeptQ1,
+        appliedAddBg,
+        appliedRemovedBoxes,
+        chatBoxThreeLinesOk,
+        chatPlaceholderOk,
+        pendingSplitDiffHeaderOk,
+        rawDiffFullDocOk,
+        splitReviewSyncOk,
+        noPurpleChatFocusBorder,
         savedActiveChatId: appStateAfterSelect?.active_ai_chat_id || "",
         targetScrollTop,
         maxScroll,
@@ -1800,24 +1988,47 @@ public class E2eCaptionLagCheck {
       const panelText = document.getElementById("folium-right-panel-antigravity")?.textContent || "";
       const restoredList = Array.from(document.querySelectorAll("#folium-right-panel-antigravity div"))
         .find(el => getComputedStyle(el).overflowY === "auto" && el.scrollHeight > el.clientHeight + 100);
+      const outlineEl = document.getElementById("folium-right-panel-outline");
+      const agPanelEl = document.getElementById("folium-right-panel-antigravity");
+      const rightRootEl = outlineEl?.parentElement;
+      const rightPanelsPureBlackOk = Boolean(
+        outlineEl &&
+          agPanelEl &&
+          rightRootEl &&
+          getComputedStyle(rightRootEl).backgroundColor === "rgb(0, 0, 0)" &&
+          getComputedStyle(outlineEl).backgroundColor === "rgb(0, 0, 0)" &&
+          getComputedStyle(agPanelEl).backgroundColor === "rgb(0, 0, 0)" &&
+          agPanelEl.firstElementChild &&
+          getComputedStyle(agPanelEl.firstElementChild).backgroundColor === "rgb(0, 0, 0)",
+      );
       return JSON.stringify({
         restoredUserMsg: panelText.includes("Keep this chat open after reload"),
         restoredAssistantMsg: panelText.includes("Restored assistant answer for Optics."),
         restoredScrollTop: restoredList ? Math.round(restoredList.scrollTop) : -1,
         restoredMaxScroll: restoredList ? Math.round(restoredList.scrollHeight - restoredList.clientHeight) : -1,
+        rightPanelsPureBlackOk,
       });
     })()`),
   );
 
   record(
-    "17. Replaced QA card shows red deletion styling & active AI chat restores exact scroll position on reopen",
+    "17. Replaced QA card shows red/green diff, no purple composer focus border, & chat restores exact scroll",
     qaDiffAndPersistCheck.qaCardRedOk &&
       qaDiffAndPersistCheck.hasGreenReplacement &&
+      qaDiffAndPersistCheck.appliedQaReviewGreenOk &&
+      qaDiffAndPersistCheck.qaCounterKeptQ1 &&
+      qaDiffAndPersistCheck.chatBoxThreeLinesOk &&
+      qaDiffAndPersistCheck.chatPlaceholderOk &&
+      qaDiffAndPersistCheck.pendingSplitDiffHeaderOk &&
+      qaDiffAndPersistCheck.rawDiffFullDocOk &&
+      qaDiffAndPersistCheck.splitReviewSyncOk &&
+      qaDiffAndPersistCheck.noPurpleChatFocusBorder &&
       qaDiffAndPersistCheck.savedActiveChatId === "e2e-persist-chat-1" &&
       qaDiffAndPersistCheck.hasScrollState &&
       qaDiffAndPersistCheck.targetScrollTop > 50 &&
       reopenChatCheck.restoredUserMsg &&
       reopenChatCheck.restoredAssistantMsg &&
+      reopenChatCheck.rightPanelsPureBlackOk &&
       Math.abs(reopenChatCheck.restoredScrollTop - qaDiffAndPersistCheck.targetScrollTop) <= 4,
     JSON.stringify({ qaDiffAndPersistCheck, reopenChatCheck }),
   );

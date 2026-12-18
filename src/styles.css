@@ -954,6 +954,16 @@ body,
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
+.folium-editor .folium-qa-card.folium-ai-diff-removed-block,
+.folium-editor .folium-ai-applied-removed .folium-qa-card {
+  counter-increment: none !important;
+}
+
+.folium-editor .folium-qa-card.folium-ai-diff-removed-block .folium-qa-num-badge::after,
+.folium-editor .folium-ai-applied-removed .folium-qa-card .folium-qa-num-badge::after {
+  content: "—" !important;
+}
+
 .folium-editor .folium-qa-card:hover {
   border-color: #463254;
 }
@@ -1395,30 +1405,75 @@ body,
   text-decoration: line-through rgba(244, 130, 138, 0.65);
 }
 
-.folium-editor .folium-qa-card.folium-ai-diff-removed-block {
+.folium-editor .folium-qa-card.folium-ai-pending-block:not(.folium-ai-diff-removed-block),
+.folium-editor .folium-ai-inline-review .folium-qa-card {
+  border-color: rgba(156, 204, 44, 0.68) !important;
+  background-color: rgba(155, 185, 85, 0.14) !important;
+  box-shadow: inset 3px 0 0 rgba(156, 204, 44, 0.92) !important;
+}
+
+.folium-editor .folium-qa-card.folium-ai-pending-block:not(.folium-ai-diff-removed-block) .folium-qa-header,
+.folium-editor .folium-ai-inline-review .folium-qa-card .folium-qa-header {
+  background-color: rgba(155, 185, 85, 0.22) !important;
+  border-bottom-color: rgba(156, 204, 44, 0.38) !important;
+}
+
+.folium-editor .folium-qa-card.folium-ai-pending-block:not(.folium-ai-diff-removed-block) .folium-qa-question,
+.folium-editor .folium-ai-inline-review .folium-qa-card .folium-qa-question {
+  background-color: rgba(155, 185, 85, 0.14) !important;
+  border-bottom-color: rgba(156, 204, 44, 0.3) !important;
+}
+
+.folium-editor .folium-qa-card.folium-ai-pending-block:not(.folium-ai-diff-removed-block) .folium-qa-answer,
+.folium-editor .folium-ai-inline-review .folium-qa-card .folium-qa-answer {
+  background-color: rgba(155, 185, 85, 0.1) !important;
+}
+
+.folium-editor .folium-qa-card.folium-ai-pending-block:not(.folium-ai-diff-removed-block) .folium-qa-num-badge,
+.folium-editor .folium-qa-card.folium-ai-pending-block:not(.folium-ai-diff-removed-block) .folium-qa-q-badge,
+.folium-editor .folium-qa-card.folium-ai-pending-block:not(.folium-ai-diff-removed-block) .folium-qa-a-badge,
+.folium-editor .folium-qa-card.folium-ai-pending-block:not(.folium-ai-diff-removed-block) .folium-qa-reveal-pill,
+.folium-editor .folium-ai-inline-review .folium-qa-card .folium-qa-num-badge,
+.folium-editor .folium-ai-inline-review .folium-qa-card .folium-qa-q-badge,
+.folium-editor .folium-ai-inline-review .folium-qa-card .folium-qa-a-badge,
+.folium-editor .folium-ai-inline-review .folium-qa-card .folium-qa-reveal-pill {
+  background-color: rgba(120, 165, 58, 0.28) !important;
+  border-color: rgba(156, 204, 44, 0.55) !important;
+  color: #e6f7dc !important;
+}
+
+.folium-editor .folium-qa-card.folium-ai-diff-removed-block,
+.folium-editor .folium-ai-applied-removed .folium-qa-card {
   border-color: rgba(235, 92, 102, 0.72) !important;
   background-color: rgba(220, 62, 74, 0.2) !important;
   box-shadow: inset 3px 0 0 rgba(235, 92, 102, 0.96) !important;
 }
 
-.folium-editor .folium-qa-card.folium-ai-diff-removed-block .folium-qa-header {
+.folium-editor .folium-qa-card.folium-ai-diff-removed-block .folium-qa-header,
+.folium-editor .folium-ai-applied-removed .folium-qa-card .folium-qa-header {
   background-color: rgba(220, 62, 74, 0.28) !important;
   border-bottom-color: rgba(235, 92, 102, 0.4) !important;
 }
 
-.folium-editor .folium-qa-card.folium-ai-diff-removed-block .folium-qa-question {
+.folium-editor .folium-qa-card.folium-ai-diff-removed-block .folium-qa-question,
+.folium-editor .folium-ai-applied-removed .folium-qa-card .folium-qa-question {
   background-color: rgba(220, 62, 74, 0.18) !important;
   border-bottom-color: rgba(235, 92, 102, 0.32) !important;
 }
 
-.folium-editor .folium-qa-card.folium-ai-diff-removed-block .folium-qa-answer {
+.folium-editor .folium-qa-card.folium-ai-diff-removed-block .folium-qa-answer,
+.folium-editor .folium-ai-applied-removed .folium-qa-card .folium-qa-answer {
   background-color: rgba(220, 62, 74, 0.14) !important;
 }
 
 .folium-editor .folium-qa-card.folium-ai-diff-removed-block .folium-qa-num-badge,
 .folium-editor .folium-qa-card.folium-ai-diff-removed-block .folium-qa-q-badge,
 .folium-editor .folium-qa-card.folium-ai-diff-removed-block .folium-qa-a-badge,
-.folium-editor .folium-qa-card.folium-ai-diff-removed-block .folium-qa-reveal-pill {
+.folium-editor .folium-qa-card.folium-ai-diff-removed-block .folium-qa-reveal-pill,
+.folium-editor .folium-ai-applied-removed .folium-qa-card .folium-qa-num-badge,
+.folium-editor .folium-ai-applied-removed .folium-qa-card .folium-qa-q-badge,
+.folium-editor .folium-ai-applied-removed .folium-qa-card .folium-qa-a-badge,
+.folium-editor .folium-ai-applied-removed .folium-qa-card .folium-qa-reveal-pill {
   background-color: rgba(191, 97, 106, 0.32) !important;
   border-color: rgba(235, 92, 102, 0.6) !important;
   color: #f8bcc2 !important;
@@ -1515,6 +1570,35 @@ body,
   padding: 4px 0;
 }
 
+.folium-ai-applied-removed {
+  position: relative;
+  margin: 4px 0;
+  padding: 6px 10px 6px 12px;
+  background-color: rgba(220, 62, 74, 0.14);
+  box-shadow: inset 3px 0 0 rgba(235, 92, 102, 0.85);
+  opacity: 0.84;
+  text-decoration: line-through rgba(235, 92, 102, 0.5);
+  user-select: text;
+}
+.folium-ai-applied-removed-badge {
+  display: inline-block;
+  margin-bottom: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background-color: rgba(191, 97, 106, 0.24);
+  color: #f38ba8;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-decoration: none;
+}
+.folium-ai-applied-removed-body > *:first-child {
+  margin-top: 0;
+}
+.folium-ai-applied-removed-body > *:last-child {
+  margin-bottom: 0;
+}
+
 .folium-focus-ring:focus-visible {
   outline: 2px solid #b48ead;
   outline-offset: -2px;
@@ -1542,15 +1626,10 @@ body,
   border-radius: 8px;
   background-color: #1A1A1A;
   border: 1px solid #2D2D2D;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 .folium-chat-input-box--stacked {
   border-top-left-radius: 0;
   border-top-right-radius: 0;
-}
-.folium-chat-input-box:focus-within {
-  border-color: #B48EAD;
-  box-shadow: 0 0 0 1px rgba(180, 142, 173, 0.25);
 }
 
 @property --folium-border-angle {
@@ -1565,8 +1644,6 @@ body,
 
 .folium-chat-working-border {
   position: relative;
-  border-color: rgba(180, 142, 173, 0.55);
-  box-shadow: 0 0 14px rgba(180, 142, 173, 0.14);
 }
 
 .folium-chat-textarea:focus,

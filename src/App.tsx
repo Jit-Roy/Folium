@@ -1546,10 +1546,17 @@ export const App: React.FC = () => {
         ...session,
         triggerScroll: (prev?.triggerScroll ?? 0) + 1,
       }));
-      setReviewTabActive(true);
+      setReviewTabActive(false);
       setKnowledgeMax(false);
+      const targetItem =
+        (session.focusedNoteId
+          ? session.items.find((it) => it.id === session.focusedNoteId)
+          : undefined) ?? session.items[0];
+      if (targetItem) {
+        handleSelectProposalTarget(targetItem.topicId, targetItem.section);
+      }
     },
-    [],
+    [handleSelectProposalTarget],
   );
 
   const handleCloseReviewChanges = useCallback(() => {

@@ -18,7 +18,7 @@ import type {
   TurnChangedNote,
 } from "./AntigravityPanel";
 
-type DiffRow =
+export type DiffRow =
   | {
       kind: "unchanged";
       oldLine: number;
@@ -54,7 +54,7 @@ function splitLinesForDiff(md: string): string[] {
   return trimmed === "" ? [] : trimmed.split("\n");
 }
 
-function buildLineDiffRows(
+export function buildLineDiffRows(
   beforeMd: string | undefined,
   afterMd: string | undefined,
   fallbackRemoved: string[],
@@ -309,31 +309,11 @@ function renderHighlightedLine(
   return out;
 }
 
-interface ReviewNoteDiffCardProps {
-  item: TurnChangedNote;
-  proposal?: StagedProposal;
-  isFocused: boolean;
-  expanded: boolean;
+export const RawMarkdownDiffBody: React.FC<{
+  item: Pick<TurnChangedNote, "beforeMarkdown" | "afterMarkdown" | "diffRemoved" | "diffAdded">;
   sideBySide: boolean;
-  onToggleExpand: () => void;
-  onAcceptProposal?: (id: string) => void;
-  onRejectProposal?: (id: string) => void;
-  onOpenNote: (topicId: number, section: string) => void;
-  cardRef?: (el: HTMLDivElement | null) => void;
-}
-
-const ReviewNoteDiffCard: React.FC<ReviewNoteDiffCardProps> = ({
-  item,
-  proposal,
-  isFocused,
-  expanded,
-  sideBySide,
-  onToggleExpand,
-  onAcceptProposal,
-  onRejectProposal,
-  onOpenNote,
-  cardRef,
-}) => {
+  fullDocument?: boolean;
+}> = ({ item, sideBySide, fullDocument = false }) => {
   const [expandedContextBlocks, setExpandedContextBlocks] = useState<
     Record<string, boolean>
   >({});
@@ -365,9 +345,12 @@ const ReviewNoteDiffCard: React.FC<ReviewNoteDiffCardProps> = ({
     return tokenizeMarkdownLines(src);
   }, [item.afterMarkdown, item.diffAdded]);
 
-  const displayItems = useMemo(
-    () => collapseUnchangedRows(allRows, expandedContextBlocks),
-    [allRows, expandedContextBlocks],
+  const displayItems = useMemo<CollapsedItem[]>(
+    () =>
+      fullDocument
+        ? allRows.map((row) => ({ type: "row", row }))
+        : collapseUnchangedRows(allRows, expandedContextBlocks),
+    [allRows, expandedContextBlocks, fullDocument],
   );
 
   // Pair adjacent removed <-> added blocks so character-level highlights match Antigravity
@@ -428,6 +411,316 @@ const ReviewNoteDiffCard: React.FC<ReviewNoteDiffCardProps> = ({
     return pairs;
   }, [allRows]);
 
+  return (
+    <div
+      style={{
+        fontFamily: "'Cascadia Code', Consolas, 'Courier New', monospace",
+        fontSize: 12.5,
+        lineHeight: "20px",
+        overflowX: "auto",
+        backgroundColor: "#141414",
+      }}
+    >
+      {!sideBySide ? (
+        <div style={{ minWidth: "100%" }}>
+          {displayItems.map((entry) => {
+            if (entry.type === "collapsed") {
+              return (
+                <div
+                  key={entry.id}
+                  onClick={() =>
+                    setExpandedContextBlocks((prev) => ({
+                      ...prev,
+                      [entry.id]: true,
+                    }))
+                  }
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    padding: "3px 14px",
+                    backgroundColor: "#191820",
+                    borderTop: "1px solid #24212C",
+                    borderBottom: "1px solid #24212C",
+                    color: "#8A8496",
+                    fontSize: 11,
+                    cursor: "pointer",
+                    userSelect: "none",
+                  }}
+                >
+                  <UnfoldVertical size={12} color="#B48EAD" />
+                  <span>
+                    Show {entry.hiddenCount} unchanged line
+                    {entry.hiddenCount === 1 ? "" : "s"}
+                  </span>
+                </div>
+              );
+            }
+
+            const row = entry.row;
+            const rowIdx = allRows.indexOf(row);
+            const counterpart = pairedCounterparts.get(rowIdx);
+            const isRemoved = row.kind === "removed";
+            const isAdded = row.kind === "added";
+            const codeBg = isRemoved
+              ? "rgba(255, 0, 0, 0.14)"
+              : isAdded
+                ? "rgba(155, 185, 85, 0.14)"
+                : "transparent";
+            const dirtyBar = isRemoved
+              ? "inset 3px 0 0 rgba(235, 92, 102, 0.85)"
+              : isAdded
+                ? "inset 3px 0 0 rgba(156, 204, 44, 0.72)"
+                : "none";
+            const lineHl =
+              row.kind === "removed"
+                ? oldHighlighted[row.oldLine - 1]
+                : newHighlighted[row.newLine - 1];
+            const charRange =
+              counterpart !== undefined && (isRemoved || isAdded)
+                ? computeChangedSlice(row.text, counterpart)
+                : null;
+
+            return (
+              <div
+                key={`${row.kind}-${row.kind !== "added" ? row.oldLine : ""}-${row.kind !== "removed" ? row.newLine : ""}`}
+                data-diff-kind={row.kind}
+                data-diff-new-line={row.kind !== "removed" ? row.newLine : undefined}
+                style={{
+                  display: "flex",
+                  alignItems: "stretch",
+                  minWidth: "100%",
+                }}
+              >
+                <span
+                  style={{
+                    width: 40,
+                    paddingRight: 6,
+                    textAlign: "right",
+                    color: "#5D5868",
+                    backgroundColor: "#141414",
+                    userSelect: "none",
+                    flexShrink: 0,
+                    fontSize: 11.5,
+                  }}
+                >
+                  {row.kind !== "added" ? row.oldLine : ""}
+                </span>
+                <span
+                  style={{
+                    width: 40,
+                    paddingRight: 8,
+                    textAlign: "right",
+                    color: "#5D5868",
+                    backgroundColor: "#141414",
+                    userSelect: "none",
+                    flexShrink: 0,
+                    fontSize: 11.5,
+                  }}
+                >
+                  {row.kind !== "removed" ? row.newLine : ""}
+                </span>
+                <span
+                  style={{
+                    width: 18,
+                    textAlign: "center",
+                    userSelect: "none",
+                    flexShrink: 0,
+                    fontWeight: 700,
+                    backgroundColor: "#141414",
+                    color: isRemoved
+                      ? "#eb5c66"
+                      : isAdded
+                        ? "#9ccc2c"
+                        : "transparent",
+                  }}
+                >
+                  {isRemoved ? "−" : isAdded ? "+" : " "}
+                </span>
+                <span
+                  style={{
+                    flex: 1,
+                    padding: "0 16px 0 8px",
+                    backgroundColor: codeBg,
+                    boxShadow: dirtyBar,
+                    whiteSpace: "pre-wrap",
+                    wordBreak: "break-word",
+                    color: "#E4E0EC",
+                  }}
+                >
+                  {renderHighlightedLine(
+                    lineHl,
+                    row.text,
+                    charRange,
+                    isRemoved
+                      ? "rgba(235, 92, 102, 0.34)"
+                      : "rgba(156, 204, 44, 0.30)",
+                  )}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column" }}>
+          {sideBySideRows.map((pair, idx) => {
+            const l = pair.left;
+            const r = pair.right;
+            const lRange =
+              l && r && l.kind === "removed" && r.kind === "added"
+                ? computeChangedSlice(l.text, r.text)
+                : null;
+            const rRange =
+              l && r && l.kind === "removed" && r.kind === "added"
+                ? computeChangedSlice(r.text, l.text)
+                : null;
+
+            return (
+              <div
+                key={idx}
+                data-diff-new-line={r && r.kind !== "removed" ? r.newLine : undefined}
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "1fr 1fr",
+                  borderBottom: "1px solid rgba(255,255,255,0.02)",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    borderRight: "1px solid #26222E",
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 38,
+                      paddingRight: 8,
+                      textAlign: "right",
+                      color: "#5D5868",
+                      backgroundColor: "#141414",
+                      userSelect: "none",
+                      flexShrink: 0,
+                      fontSize: 11.5,
+                    }}
+                  >
+                    {l && l.kind !== "added" ? l.oldLine : ""}
+                  </span>
+                  <span
+                    style={{
+                      flex: 1,
+                      padding: "0 10px 0 8px",
+                      backgroundColor:
+                        l?.kind === "removed"
+                          ? "rgba(255, 0, 0, 0.14)"
+                          : !l
+                            ? "rgba(255,255,255,0.015)"
+                            : "transparent",
+                      boxShadow:
+                        l?.kind === "removed"
+                          ? "inset 3px 0 0 rgba(235, 92, 102, 0.85)"
+                          : "none",
+                      whiteSpace: "pre-wrap",
+                      wordBreak: "break-word",
+                      color: "#E4E0EC",
+                    }}
+                  >
+                    {l
+                      ? renderHighlightedLine(
+                          l.kind !== "added"
+                            ? oldHighlighted[l.oldLine - 1]
+                            : newHighlighted[l.newLine - 1],
+                          l.text,
+                          lRange,
+                          "rgba(235, 92, 102, 0.34)",
+                        )
+                      : "\u00A0"}
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 38,
+                      paddingRight: 8,
+                      textAlign: "right",
+                      color: "#5D5868",
+                      backgroundColor: "#141414",
+                      userSelect: "none",
+                      flexShrink: 0,
+                      fontSize: 11.5,
+                    }}
+                  >
+                    {r && r.kind !== "removed" ? r.newLine : ""}
+                  </span>
+                  <span
+                    style={{
+                      flex: 1,
+                      padding: "0 10px 0 8px",
+                      backgroundColor:
+                        r?.kind === "added"
+                          ? "rgba(155, 185, 85, 0.14)"
+                          : !r
+                            ? "rgba(255,255,255,0.015)"
+                            : "transparent",
+                      boxShadow:
+                        r?.kind === "added"
+                          ? "inset 3px 0 0 rgba(156, 204, 44, 0.72)"
+                          : "none",
+                      whiteSpace: "pre-wrap",
+                      wordBreak: "break-word",
+                      color: "#E4E0EC",
+                    }}
+                  >
+                    {r
+                      ? renderHighlightedLine(
+                          r.kind !== "removed"
+                            ? newHighlighted[r.newLine - 1]
+                            : oldHighlighted[r.oldLine - 1],
+                          r.text,
+                          rRange,
+                          "rgba(156, 204, 44, 0.30)",
+                        )
+                      : "\u00A0"}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface ReviewNoteDiffCardProps {
+  item: TurnChangedNote;
+  proposal?: StagedProposal;
+  isFocused: boolean;
+  expanded: boolean;
+  sideBySide: boolean;
+  onToggleExpand: () => void;
+  onAcceptProposal?: (id: string) => void;
+  onRejectProposal?: (id: string) => void;
+  onOpenNote: (topicId: number, section: string) => void;
+  cardRef?: (el: HTMLDivElement | null) => void;
+}
+
+const ReviewNoteDiffCard: React.FC<ReviewNoteDiffCardProps> = ({
+  item,
+  proposal,
+  isFocused,
+  expanded,
+  sideBySide,
+  onToggleExpand,
+  onAcceptProposal,
+  onRejectProposal,
+  onOpenNote,
+  cardRef,
+}) => {
   return (
     <div
       ref={cardRef}
@@ -635,287 +928,8 @@ const ReviewNoteDiffCard: React.FC<ReviewNoteDiffCardProps> = ({
         </div>
       </div>
 
-      {/* Diff Code Surface (edge-to-edge Antigravity iCd / $2o layout) */}
-      {expanded && (
-        <div
-          style={{
-            fontFamily: "'Cascadia Code', Consolas, 'Courier New', monospace",
-            fontSize: 12.5,
-            lineHeight: "20px",
-            overflowX: "auto",
-            backgroundColor: "#141414",
-          }}
-        >
-          {!sideBySide ? (
-            <div style={{ minWidth: "100%" }}>
-              {displayItems.map((entry) => {
-                if (entry.type === "collapsed") {
-                  return (
-                    <div
-                      key={entry.id}
-                      onClick={() =>
-                        setExpandedContextBlocks((prev) => ({
-                          ...prev,
-                          [entry.id]: true,
-                        }))
-                      }
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 6,
-                        padding: "3px 14px",
-                        backgroundColor: "#191820",
-                        borderTop: "1px solid #24212C",
-                        borderBottom: "1px solid #24212C",
-                        color: "#8A8496",
-                        fontSize: 11,
-                        cursor: "pointer",
-                        userSelect: "none",
-                      }}
-                    >
-                      <UnfoldVertical size={12} color="#B48EAD" />
-                      <span>
-                        Show {entry.hiddenCount} unchanged line
-                        {entry.hiddenCount === 1 ? "" : "s"}
-                      </span>
-                    </div>
-                  );
-                }
-
-                const row = entry.row;
-                const rowIdx = allRows.indexOf(row);
-                const counterpart = pairedCounterparts.get(rowIdx);
-                const isRemoved = row.kind === "removed";
-                const isAdded = row.kind === "added";
-                const codeBg = isRemoved
-                  ? "rgba(255, 0, 0, 0.14)"
-                  : isAdded
-                    ? "rgba(155, 185, 85, 0.14)"
-                    : "transparent";
-                const dirtyBar = isRemoved
-                  ? "inset 3px 0 0 rgba(235, 92, 102, 0.85)"
-                  : isAdded
-                    ? "inset 3px 0 0 rgba(156, 204, 44, 0.72)"
-                    : "none";
-                const lineHl =
-                  row.kind === "removed"
-                    ? oldHighlighted[row.oldLine - 1]
-                    : newHighlighted[row.newLine - 1];
-                const charRange =
-                  counterpart !== undefined && (isRemoved || isAdded)
-                    ? computeChangedSlice(row.text, counterpart)
-                    : null;
-
-                return (
-                  <div
-                    key={`${row.kind}-${row.kind !== "added" ? row.oldLine : ""}-${row.kind !== "removed" ? row.newLine : ""}`}
-                    style={{
-                      display: "flex",
-                      alignItems: "stretch",
-                      minWidth: "100%",
-                    }}
-                  >
-                    <span
-                      style={{
-                        width: 40,
-                        paddingRight: 6,
-                        textAlign: "right",
-                        color: "#5D5868",
-                        backgroundColor: "#141414",
-                        userSelect: "none",
-                        flexShrink: 0,
-                        fontSize: 11.5,
-                      }}
-                    >
-                      {row.kind !== "added" ? row.oldLine : ""}
-                    </span>
-                    <span
-                      style={{
-                        width: 40,
-                        paddingRight: 8,
-                        textAlign: "right",
-                        color: "#5D5868",
-                        backgroundColor: "#141414",
-                        userSelect: "none",
-                        flexShrink: 0,
-                        fontSize: 11.5,
-                      }}
-                    >
-                      {row.kind !== "removed" ? row.newLine : ""}
-                    </span>
-                    <span
-                      style={{
-                        width: 18,
-                        textAlign: "center",
-                        userSelect: "none",
-                        flexShrink: 0,
-                        fontWeight: 700,
-                        backgroundColor: "#141414",
-                        color: isRemoved
-                          ? "#eb5c66"
-                          : isAdded
-                            ? "#9ccc2c"
-                            : "transparent",
-                      }}
-                    >
-                      {isRemoved ? "−" : isAdded ? "+" : " "}
-                    </span>
-                    <span
-                      style={{
-                        flex: 1,
-                        padding: "0 16px 0 8px",
-                        backgroundColor: codeBg,
-                        boxShadow: dirtyBar,
-                        whiteSpace: "pre-wrap",
-                        wordBreak: "break-word",
-                        color: "#E4E0EC",
-                      }}
-                    >
-                      {renderHighlightedLine(
-                        lineHl,
-                        row.text,
-                        charRange,
-                        isRemoved
-                          ? "rgba(235, 92, 102, 0.34)"
-                          : "rgba(156, 204, 44, 0.30)",
-                      )}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column" }}>
-              {sideBySideRows.map((pair, idx) => {
-                const l = pair.left;
-                const r = pair.right;
-                const lRange =
-                  l && r && l.kind === "removed" && r.kind === "added"
-                    ? computeChangedSlice(l.text, r.text)
-                    : null;
-                const rRange =
-                  l && r && l.kind === "removed" && r.kind === "added"
-                    ? computeChangedSlice(r.text, l.text)
-                    : null;
-
-                return (
-                  <div
-                    key={idx}
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "1fr 1fr",
-                      borderBottom: "1px solid rgba(255,255,255,0.02)",
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        borderRight: "1px solid #26222E",
-                      }}
-                    >
-                      <span
-                        style={{
-                          width: 38,
-                          paddingRight: 8,
-                          textAlign: "right",
-                          color: "#5D5868",
-                          backgroundColor: "#141414",
-                          userSelect: "none",
-                          flexShrink: 0,
-                          fontSize: 11.5,
-                        }}
-                      >
-                        {l && l.kind !== "added" ? l.oldLine : ""}
-                      </span>
-                      <span
-                        style={{
-                          flex: 1,
-                          padding: "0 10px 0 8px",
-                          backgroundColor:
-                            l?.kind === "removed"
-                              ? "rgba(255, 0, 0, 0.14)"
-                              : !l
-                                ? "rgba(255,255,255,0.015)"
-                                : "transparent",
-                          boxShadow:
-                            l?.kind === "removed"
-                              ? "inset 3px 0 0 rgba(235, 92, 102, 0.85)"
-                              : "none",
-                          whiteSpace: "pre-wrap",
-                          wordBreak: "break-word",
-                          color: "#E4E0EC",
-                        }}
-                      >
-                        {l
-                          ? renderHighlightedLine(
-                              l.kind !== "added"
-                                ? oldHighlighted[l.oldLine - 1]
-                                : newHighlighted[l.newLine - 1],
-                              l.text,
-                              lRange,
-                              "rgba(235, 92, 102, 0.34)",
-                            )
-                          : "\u00A0"}
-                      </span>
-                    </div>
-
-                    <div
-                      style={{
-                        display: "flex",
-                      }}
-                    >
-                      <span
-                        style={{
-                          width: 38,
-                          paddingRight: 8,
-                          textAlign: "right",
-                          color: "#5D5868",
-                          backgroundColor: "#141414",
-                          userSelect: "none",
-                          flexShrink: 0,
-                          fontSize: 11.5,
-                        }}
-                      >
-                        {r && r.kind !== "removed" ? r.newLine : ""}
-                      </span>
-                      <span
-                        style={{
-                          flex: 1,
-                          padding: "0 10px 0 8px",
-                          backgroundColor:
-                            r?.kind === "added"
-                              ? "rgba(155, 185, 85, 0.14)"
-                              : !r
-                                ? "rgba(255,255,255,0.015)"
-                                : "transparent",
-                          boxShadow:
-                            r?.kind === "added"
-                              ? "inset 3px 0 0 rgba(156, 204, 44, 0.72)"
-                              : "none",
-                          whiteSpace: "pre-wrap",
-                          wordBreak: "break-word",
-                          color: "#E4E0EC",
-                        }}
-                      >
-                        {r
-                          ? renderHighlightedLine(
-                              r.kind !== "removed"
-                                ? newHighlighted[r.newLine - 1]
-                                : oldHighlighted[r.oldLine - 1],
-                              r.text,
-                              rRange,
-                              "rgba(156, 204, 44, 0.30)",
-                            )
-                          : "\u00A0"}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
+      {/* Diff Code Surface */}
+      {expanded && <RawMarkdownDiffBody item={item} sideBySide={sideBySide} />}
     </div>
   );
 };

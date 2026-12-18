@@ -1559,7 +1559,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
     const ta = inputRef.current;
     if (!ta) return;
     ta.style.height = "auto";
-    ta.style.height = `${Math.min(120, Math.max(24, ta.scrollHeight))}px`;
+    ta.style.height = `${Math.min(160, Math.max(68, ta.scrollHeight))}px`;
   }, [inputText, visible, inputRef]);
 
   const pct = dlProgress?.percent ?? 0;
@@ -1623,7 +1623,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
         minHeight: 0,
         display: visible ? "flex" : "none",
         flexDirection: "column",
-        backgroundColor: "#121212",
+        backgroundColor: "#000000",
       }}
     >
       {/* State: Checking / Connecting on startup before status resolves */}
@@ -3107,7 +3107,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
           <div
             style={{
               padding: "6px 12px 12px 12px",
-              backgroundColor: "#121212",
+              backgroundColor: "#000000",
               display: "flex",
               flexDirection: "column",
               flexShrink: 0,
@@ -3449,20 +3449,14 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                 onChange={(e) => setInputText(e.target.value)}
                 onKeyDown={handleKeyDown}
                 disabled={aiStatus.installState !== "ready"}
-                placeholder={
-                  effectiveModule
-                    ? `Ask or organize in ${effectiveModule.name}…`
-                    : scopeMode === "current" && activeTopic
-                      ? `Ask about ${activeTopic.name}…`
-                      : "Ask Antigravity across All Modules… (@ relative path supported)"
-                }
+                placeholder="Ask..."
                 aria-label="Antigravity prompt input"
-                rows={1}
+                rows={3}
                 className="folium-chat-textarea"
                 style={{
                   width: "100%",
-                  minHeight: 24,
-                  maxHeight: 120,
+                  minHeight: 68,
+                  maxHeight: 160,
                   resize: "none",
                   border: "none",
                   backgroundColor: "transparent",

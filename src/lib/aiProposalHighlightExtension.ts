@@ -28,9 +28,18 @@ export interface AiInlineReviewCallbacks {
   onReject?: (proposalId: string) => void;
 }
 
+export interface AppliedRemovedChunk {
+  pos: number;
+  markdown: string;
+  section: string;
+  key: string;
+}
+
 export interface AiHighlightMetaPayload {
   hunks: InlineReviewHunk[];
   callbacks?: AiInlineReviewCallbacks;
+  appliedAddedRanges?: HighlightRange[];
+  appliedRemovedChunks?: AppliedRemovedChunk[];
 }
 
 interface AiHighlightPluginState {
@@ -147,6 +156,35 @@ function buildInlineReviewWidgetDom(view: EditorView, hunk: InlineReviewHunk): H
   return root;
 }
 
+function buildAppliedRemovedWidgetDom(view: EditorView, chunk: AppliedRemovedChunk): HTMLElement {
+  const root = document.createElement("div");
+  root.className = "folium-ai-applied-removed";
+  root.setAttribute("contenteditable", "false");
+  root.setAttribute("data-ai-applied-removed", "true");
+
+  const badge = document.createElement("div");
+  badge.className = "folium-ai-applied-removed-badge";
+  badge.textContent = "Removed";
+  root.appendChild(badge);
+
+  const body = document.createElement("div");
+  body.className = "folium-ai-applied-removed-body";
+  try {
+    const frag = parseMarkdownToFragmentWithSchema(view.state.schema, chunk.markdown, chunk.section);
+    const domFrag = DOMSerializer.fromSchema(view.state.schema).serializeFragment(frag);
+    body.appendChild(domFrag);
+    renderInlineMathInElement(body);
+  } catch {
+    const pre = document.createElement("pre");
+    pre.style.margin = "0";
+    pre.style.whiteSpace = "pre-wrap";
+    pre.textContent = chunk.markdown;
+    body.appendChild(pre);
+  }
+  root.appendChild(body);
+  return root;
+}
+
 export const AiProposalHighlight = Extension.create({
   name: "aiProposalHighlight",
 
@@ -200,6 +238,26 @@ export const AiProposalHighlight = Extension.create({
                   Decoration.widget(safePos, (view) => buildInlineReviewWidgetDom(view, hunk), {
                     side: 1,
                     key: `ai-hunk-${hunk.proposalId}-${hunk.stale ? "s" : "o"}-${hunk.diffAddedCount}`,
+                    ignoreSelection: true,
+                    stopEvent: () => true,
+                  }),
+                );
+              }
+              for (const r of meta.appliedAddedRanges ?? []) {
+                if (r.from >= 0 && r.to > r.from && r.to <= docSize) {
+                  decos.push(
+                    Decoration.node(r.from, r.to, {
+                      class: "folium-ai-pending-block",
+                    }),
+                  );
+                }
+              }
+              for (const rc of meta.appliedRemovedChunks ?? []) {
+                const safePos = Math.max(0, Math.min(rc.pos, docSize));
+                decos.push(
+                  Decoration.widget(safePos, (view) => buildAppliedRemovedWidgetDom(view, rc), {
+                    side: -1,
+                    key: rc.key,
                     ignoreSelection: true,
                     stopEvent: () => true,
                   }),

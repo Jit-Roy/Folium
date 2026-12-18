@@ -592,7 +592,7 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
         flex: 1,
         minWidth: 0,
         height: "100%",
-        background: "#121212",
+        background: "#000000",
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
@@ -943,7 +943,7 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
         </div>
 
         {/* WebView2 Host Slot */}
-        <div ref={browserSlotRef} style={{ flex: 1, position: "relative", background: "#121212" }}>
+        <div ref={browserSlotRef} style={{ flex: 1, position: "relative", background: "#000000" }}>
           {activeBrowserTab.url === null && (
             <div
               style={{
@@ -1016,6 +1016,7 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
           flex: 1,
           overflowY: "auto",
           padding: 15,
+          background: "#000000",
           display: activeTab === "OUTLINE" ? "block" : "none",
         }}
       >
@@ -1042,6 +1043,7 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
         style={{
           flex: 1,
           minHeight: 0,
+          background: "#000000",
           display: activeTab === "ANTIGRAVITY" ? "flex" : "none",
           flexDirection: "column",
         }}
