@@ -3,7 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { FolderTree, Settings } from "lucide-react";
 import { api } from "./api";
 import type {
+  AiModuleScopeMode,
   ReviewChangesSession,
+  ScopedModuleContext,
   StagedProposal,
   TurnChangedNote,
 } from "./components/AntigravityPanel";
@@ -79,6 +81,7 @@ export const App: React.FC = () => {
   const [aiInitializing, setAiInitializing] = useState(true);
   const [activeEditorSection, setActiveEditorSection] = useState<StorageSectionType>("NOTES");
   const [scopedRootId, setScopedRootId] = useState<number | null>(null);
+  const [aiScopeMode, setAiScopeMode] = useState<AiModuleScopeMode>("all");
   const [proposals, setProposals] = useState<StagedProposal[]>([]);
   const [turnChangedNotes, setTurnChangedNotes] = useState<TurnChangedNote[]>([]);
   const [liveDocHashes, setLiveDocHashes] = useState<Record<string, string>>({});
@@ -107,6 +110,8 @@ export const App: React.FC = () => {
   activeEditorSectionRef.current = activeEditorSection;
   const scopedRootIdRef = useRef<number | null>(scopedRootId);
   scopedRootIdRef.current = scopedRootId;
+  const aiScopeModeRef = useRef<AiModuleScopeMode>(aiScopeMode);
+  aiScopeModeRef.current = aiScopeMode;
   const lockedIdsRef = useRef<number[]>(lockedIds);
   lockedIdsRef.current = lockedIds;
   const activeTurnRef = useRef<{ userMessageId: string; assistantMessageId: string } | null>(null);
@@ -219,53 +224,71 @@ export const App: React.FC = () => {
     }
   }, [hydrated, topics, topicsById, activeTopicId, scopedRootId]);
 
+  const buildModuleContext = useCallback(
+    (root: TopicNode): ScopedModuleContext => {
+      const childrenMap = new Map<number | null, TopicNode[]>();
+      for (const t of topics) {
+        const pid = t.parent_id ?? null;
+        const list = childrenMap.get(pid);
+        if (list) list.push(t);
+        else childrenMap.set(pid, [t]);
+      }
+
+      let noteCount = 0;
+      let moduleCount = 0;
+      const lines: string[] = [];
+      const seen = new Set<number>([root.id]);
+
+      const walk = (parentId: number, depth: number) => {
+        const kids = childrenMap.get(parentId) ?? [];
+        for (const k of kids) {
+          if (seen.has(k.id)) continue;
+          seen.add(k.id);
+          const hasKids = (childrenMap.get(k.id)?.length ?? 0) > 0;
+          const isMod = k.is_module || hasKids;
+          if (isMod) moduleCount += 1;
+          else noteCount += 1;
+          if (lines.length < 60) {
+            lines.push(
+              `${"  ".repeat(Math.min(depth, 5))}- [${isMod ? "Module" : "Note"} id=${k.id}] ${k.name}`,
+            );
+          }
+          walk(k.id, depth + 1);
+        }
+      };
+      walk(root.id, 0);
+      if (noteCount + moduleCount > lines.length) {
+        lines.push(`... (${noteCount + moduleCount - lines.length} more items in subtree)`);
+      }
+
+      return {
+        id: root.id,
+        name: root.name,
+        path: buildTopicPath(root, topicsById),
+        noteCount,
+        moduleCount,
+        treeSummary: lines.join("\n"),
+      };
+    },
+    [topics, topicsById],
+  );
+
   const scopedModuleContext = useMemo(() => {
     if (scopedRootId === null) return null;
     const root = topicsById.get(scopedRootId);
-    if (!root) return null;
+    return root ? buildModuleContext(root) : null;
+  }, [scopedRootId, topicsById, buildModuleContext]);
 
-    const childrenMap = new Map<number | null, TopicNode[]>();
-    for (const t of topics) {
-      const pid = t.parent_id ?? null;
-      const list = childrenMap.get(pid);
-      if (list) list.push(t);
-      else childrenMap.set(pid, [t]);
+  const activeModuleContext = useMemo(() => {
+    if (scopedRootId !== null) return scopedModuleContext;
+    if (!activeTopicId) return null;
+    let cur = topicsById.get(activeTopicId);
+    while (cur) {
+      if (cur.is_module) return buildModuleContext(cur);
+      cur = cur.parent_id !== null ? topicsById.get(cur.parent_id) : undefined;
     }
-
-    let noteCount = 0;
-    let moduleCount = 0;
-    const lines: string[] = [];
-    const seen = new Set<number>([root.id]);
-
-    const walk = (parentId: number, depth: number) => {
-      const kids = childrenMap.get(parentId) ?? [];
-      for (const k of kids) {
-        if (seen.has(k.id)) continue;
-        seen.add(k.id);
-        const hasKids = (childrenMap.get(k.id)?.length ?? 0) > 0;
-        const isMod = k.is_module || hasKids;
-        if (isMod) moduleCount += 1;
-        else noteCount += 1;
-        if (lines.length < 60) {
-          lines.push(`${"  ".repeat(Math.min(depth, 5))}- [${isMod ? "Module" : "Note"} id=${k.id}] ${k.name}`);
-        }
-        walk(k.id, depth + 1);
-      }
-    };
-    walk(root.id, 0);
-    if (noteCount + moduleCount > lines.length) {
-      lines.push(`... (${noteCount + moduleCount - lines.length} more items in subtree)`);
-    }
-
-    return {
-      id: root.id,
-      name: root.name,
-      path: buildTopicPath(root, topicsById),
-      noteCount,
-      moduleCount,
-      treeSummary: lines.join("\n"),
-    };
-  }, [scopedRootId, topics, topicsById]);
+    return null;
+  }, [scopedRootId, scopedModuleContext, activeTopicId, topicsById, buildModuleContext]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -359,7 +382,23 @@ export const App: React.FC = () => {
           }
           const activeId = activeTopicIdRef.current;
           const activeSec = activeEditorSectionRef.current;
-          const curScopedId = scopedRootIdRef.current;
+          const activeParentModId = (() => {
+            if (activeId === null) return null;
+            let cur = byId.get(activeId);
+            while (cur) {
+              if (cur.is_module) return cur.id;
+              cur = cur.parent_id !== null ? byId.get(cur.parent_id) : undefined;
+            }
+            return null;
+          })();
+          const curScopedId =
+            scopedRootIdRef.current ??
+            (aiScopeModeRef.current === "current" ? activeParentModId : null);
+          const singleNoteScopeOnly =
+            scopedRootIdRef.current === null &&
+            aiScopeModeRef.current === "current" &&
+            activeParentModId === null &&
+            activeId !== null;
           const bridge = aiEditorBridgeRef.current;
 
           const collectSubtreeIds = (rootId: number | null): Set<number> | null => {
@@ -418,7 +457,9 @@ export const App: React.FC = () => {
             return html || "";
           };
 
-          const activeScopeSet = collectSubtreeIds(curScopedId);
+          const activeScopeSet = singleNoteScopeOnly
+            ? new Set<number>([activeId!])
+            : collectSubtreeIds(curScopedId);
           const isInScope = (id: number | null): boolean => {
             if (!activeScopeSet) return true;
             return id !== null && activeScopeSet.has(id);
@@ -1739,6 +1780,9 @@ export const App: React.FC = () => {
           activeIsLocked={activeTopicId ? lockedIds.includes(activeTopicId) : false}
           lockedIds={lockedIds}
           scopedModule={scopedModuleContext}
+          activeModule={activeModuleContext}
+          aiScopeMode={aiScopeMode}
+          onChangeAiScopeMode={setAiScopeMode}
           onChangeScopedModule={setScopedRootId}
           onOpenTopic={handleSelectTopic}
           onSelectProposalTarget={handleSelectProposalTarget}

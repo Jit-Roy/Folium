@@ -19,6 +19,7 @@ import { renderKatexToHtml } from "../lib/katexExtension";
 import type { TopicNode } from "../types";
 import {
   AntigravityPanel,
+  type AiModuleScopeMode,
   type ReviewChangesSession,
   type ScopedModuleContext,
   type StagedProposal,
@@ -71,6 +72,9 @@ interface KnowledgePanelProps {
   activeIsLocked: boolean;
   lockedIds: number[];
   scopedModule: ScopedModuleContext | null;
+  activeModule?: ScopedModuleContext | null;
+  aiScopeMode?: AiModuleScopeMode;
+  onChangeAiScopeMode?: (mode: AiModuleScopeMode) => void;
   onChangeScopedModule: (id: number | null) => void;
   onOpenTopic: (id: number) => void;
   onSelectProposalTarget?: (topicId: number, section: string) => void;
@@ -255,6 +259,9 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
   activeIsLocked,
   lockedIds,
   scopedModule,
+  activeModule = null,
+  aiScopeMode = "all",
+  onChangeAiScopeMode,
   onChangeScopedModule,
   onOpenTopic,
   onSelectProposalTarget,
@@ -1054,6 +1061,9 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
           activeIsLocked={activeIsLocked}
           lockedIds={lockedIds}
           scopedModule={scopedModule}
+          activeModule={activeModule}
+          aiScopeMode={aiScopeMode}
+          onChangeAiScopeMode={onChangeAiScopeMode}
           onChangeScopedModule={onChangeScopedModule}
           onOpenTopic={onOpenTopic}
           onSelectProposalTarget={onSelectProposalTarget}

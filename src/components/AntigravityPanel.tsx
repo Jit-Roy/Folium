@@ -145,7 +145,7 @@ interface DownloadProgressPayload {
   version: string;
 }
 
-type AllNotesScopePreference = "note" | "workspace";
+export type AiModuleScopeMode = "all" | "current";
 
 interface AntigravityPanelProps {
   visible: boolean;
@@ -162,6 +162,9 @@ interface AntigravityPanelProps {
   activeIsLocked: boolean;
   lockedIds: number[];
   scopedModule: ScopedModuleContext | null;
+  activeModule?: ScopedModuleContext | null;
+  aiScopeMode?: AiModuleScopeMode;
+  onChangeAiScopeMode?: (mode: AiModuleScopeMode) => void;
   onChangeScopedModule: (id: number | null) => void;
   onOpenTopic: (id: number) => void;
   onSelectProposalTarget?: (topicId: number, section: string) => void;
@@ -534,6 +537,9 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   activeIsLocked,
   lockedIds,
   scopedModule,
+  activeModule = null,
+  aiScopeMode,
+  onChangeAiScopeMode,
   onOpenTopic,
   onSelectProposalTarget,
   liveDocHashes,
@@ -565,7 +571,17 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   const [expandedThoughts, setExpandedThoughts] = useState<Record<string, boolean>>({});
   const [expandedChangedCards, setExpandedChangedCards] = useState<Record<string, boolean>>({});
   const [workingChangesExpanded, setWorkingChangesExpanded] = useState<boolean>(true);
-  const [allNotesScopePref, setAllNotesScopePref] = useState<AllNotesScopePreference>("workspace");
+  const [localScopeMode, setLocalScopeMode] = useState<AiModuleScopeMode>("all");
+  const scopeMode: AiModuleScopeMode = scopedModule
+    ? "current"
+    : (aiScopeMode ?? localScopeMode);
+  const setScopeMode = useCallback(
+    (mode: AiModuleScopeMode) => {
+      if (onChangeAiScopeMode) onChangeAiScopeMode(mode);
+      else setLocalScopeMode(mode);
+    },
+    [onChangeAiScopeMode],
+  );
 
   // Chat history & model picker popover state
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -574,6 +590,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   const [switchingConfig, setSwitchingConfig] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [effortMenuOpen, setEffortMenuOpen] = useState(false);
+  const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
   const [modelInfoId, setModelInfoId] = useState<string | null>(null);
   const [usageViewOpen, setUsageViewOpen] = useState(false);
   const [modelRefreshing, setModelRefreshing] = useState(false);
@@ -587,6 +604,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   const historyRef = useRef<HTMLDivElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
   const effortMenuRef = useRef<HTMLDivElement>(null);
+  const scopeMenuRef = useRef<HTMLDivElement>(null);
   const internalInputRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = inputRefExternal ?? internalInputRef;
   const nearBottomRef = useRef(true);
@@ -619,16 +637,26 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   const isApplyingScrollRestoreRef = useRef<boolean>(false);
 
   // Strict scope rule: if top Explorer is set to a Module View, ALWAYS restrict strictly to that module.
-  // When top Explorer is set to "All Notes" (scopedModule === null), allow workspace ("All Notes") or focused active note.
-  const effectiveScope: "note" | "module" | "workspace" = useMemo(() => {
-    if (scopedModule) return "module";
-    if (!activeTopic) return "workspace";
-    return allNotesScopePref;
-  }, [scopedModule, activeTopic, allNotesScopePref]);
+  // Otherwise use the composer Scope picker ("All Modules" vs "Current Module").
+  const effectiveModule: ScopedModuleContext | null = useMemo(
+    () => scopedModule ?? (scopeMode === "current" ? activeModule : null),
+    [scopedModule, scopeMode, activeModule],
+  );
 
-  const toggleAllNotesScope = () => {
-    if (scopedModule) return; // Locked to active Module View while open
-    setAllNotesScopePref((prev) => (prev === "workspace" ? "note" : "workspace"));
+  const effectiveScope: "note" | "module" | "workspace" = useMemo(() => {
+    if (effectiveModule) return "module";
+    if (scopeMode === "current" && activeTopic) return "note";
+    return "workspace";
+  }, [effectiveModule, scopeMode, activeTopic]);
+
+  const formatSectionDisplay = (sec: string): string => {
+    const u = sec.trim().toUpperCase();
+    if (u === "NOTES") return "Notes";
+    if (u === "QUESTIONS") return "Questions";
+    if (u === "RESOURCES") return "Resources";
+    if (u === "SUB TOPICS" || u === "SUBTOPICS") return "Subtopics";
+    if (u === "OVERVIEW") return "Overview";
+    return sec;
   };
 
   const pendingProposals = useMemo(
@@ -667,11 +695,11 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
       const firstUser = msgs.find((m) => m.role === "user");
       const rawTitle = firstUser?.text.trim().replace(/\s+/g, " ") || "Antigravity Chat";
       const title = rawTitle.length > 52 ? `${rawTitle.slice(0, 49)}...` : rawTitle;
-      const scopeLabel = scopedModule
-        ? `Module: ${scopedModule.name}`
+      const scopeLabel = effectiveModule
+        ? `Module: ${effectiveModule.name}`
         : activeTopic
           ? activeTopic.name
-          : "All Notes";
+          : "All Modules";
 
       onPersistState?.({ active_ai_chat_id: currentChatIdRef.current });
 
@@ -688,7 +716,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
         })
         .catch(() => {});
     },
-    [scopedModule, activeTopic, aiStatus.sessionId, onPersistState],
+    [effectiveModule, activeTopic, aiStatus.sessionId, onPersistState],
   );
 
   const refreshHistoryList = useCallback(async () => {
@@ -710,7 +738,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   }, [visible]);
 
   useEffect(() => {
-    if (!modelMenuOpen && !effortMenuOpen) return;
+    if (!modelMenuOpen && !effortMenuOpen && !scopeMenuOpen) return;
     const onDown = (e: MouseEvent) => {
       if (modelMenuOpen && modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
         setModelMenuOpen(false);
@@ -719,12 +747,16 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
       if (effortMenuOpen && effortMenuRef.current && !effortMenuRef.current.contains(e.target as Node)) {
         setEffortMenuOpen(false);
       }
+      if (scopeMenuOpen && scopeMenuRef.current && !scopeMenuRef.current.contains(e.target as Node)) {
+        setScopeMenuOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setModelMenuOpen(false);
         setUsageViewOpen(false);
         setEffortMenuOpen(false);
+        setScopeMenuOpen(false);
       }
     };
     window.addEventListener("mousedown", onDown, true);
@@ -733,7 +765,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
       window.removeEventListener("mousedown", onDown, true);
       window.removeEventListener("keydown", onKey, true);
     };
-  }, [modelMenuOpen, effortMenuOpen]);
+  }, [modelMenuOpen, effortMenuOpen, scopeMenuOpen]);
 
   useEffect(() => {
     if (!historyOpen) return;
@@ -1453,10 +1485,10 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
         activeIsModule: Boolean(activeTopic?.is_module),
         activeIsLocked,
         contextScope: effectiveScope,
-        scopedModuleId: scopedModule?.id ?? null,
-        scopedModuleName: scopedModule?.name ?? null,
-        scopedModulePath: scopedModule?.path ?? null,
-        scopedTreeSummary: scopedModule?.treeSummary ?? null,
+        scopedModuleId: effectiveModule?.id ?? null,
+        scopedModuleName: effectiveModule?.name ?? null,
+        scopedModulePath: effectiveModule?.path ?? null,
+        scopedTreeSummary: effectiveModule?.treeSummary ?? null,
         historyContext: historySeed,
       });
     } catch (err) {
@@ -3340,34 +3372,29 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                 gap: 6,
               }}
             >
-              {/* Internal Scope & Active Item Strip */}
+              {/* Passive Active Context Readout (non-button metadata line) */}
               <div
                 style={{
                   display: "flex",
                   flexWrap: "wrap",
                   alignItems: "center",
-                  gap: 5,
+                  gap: 8,
+                  paddingLeft: 1,
                 }}
               >
-                {scopedModule ? (
+                {scopedModule && (
                   <span
-                    title={`Strictly scoped to ${scopedModule.path}. Switch Explorer top dropdown to "All Notes" for full workspace access.`}
+                    title={`Locked by Explorer Module View: ${scopedModule.path}`}
                     style={{
-                      height: 20,
-                      padding: "0 7px",
-                      borderRadius: 4,
-                      border: "1px solid #443257",
-                      backgroundColor: "#241D2B",
-                      color: "#D8C2DE",
-                      fontSize: 11,
                       display: "inline-flex",
                       alignItems: "center",
-                      gap: 5,
-                      maxWidth: "100%",
+                      gap: 4,
+                      fontSize: 11,
+                      color: "#C4A8CF",
+                      minWidth: 0,
                     }}
                   >
                     <Lock size={10} color="#B48EAD" style={{ flexShrink: 0 }} />
-                    <Folder size={11} color="#B48EAD" style={{ flexShrink: 0 }} />
                     <span
                       style={{
                         overflow: "hidden",
@@ -3379,77 +3406,40 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                       {scopedModule.noteCount === 1 ? "" : "s"})
                     </span>
                   </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={toggleAllNotesScope}
-                    title="Click to switch between All Notes workspace access and focused active note"
-                    className="icon-hover-box folium-focus-ring"
-                    style={{
-                      height: 20,
-                      padding: "0 7px",
-                      borderRadius: 4,
-                      border: "1px solid #352743",
-                      backgroundColor: "#241D2B",
-                      color: "#D8C2DE",
-                      fontSize: 11,
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 5,
-                      cursor: "pointer",
-                      maxWidth: "100%",
-                    }}
-                  >
-                    {effectiveScope === "workspace" ? (
-                      <>
-                        <Globe size={11} color="#B48EAD" style={{ flexShrink: 0 }} />
-                        <span>All Notes</span>
-                      </>
-                    ) : (
-                      <>
-                        <FileText size={11} color="#B48EAD" style={{ flexShrink: 0 }} />
-                        <span
-                          style={{
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {activeTopic ? `${activeTopic.name} (${activeSection})` : "No note open"}
-                        </span>
-                      </>
-                    )}
-                  </button>
                 )}
 
-                {activeTopic && (scopedModule || effectiveScope === "workspace") && (
+                <span
+                  title={
+                    activeTopic
+                      ? `Currently open ${activeTopic.is_module ? "module" : "note"}: ${activeTopic.name} (${activeSection})`
+                      : "No note currently open in editor"
+                  }
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    fontSize: 11,
+                    color: "#8E8A94",
+                    minWidth: 0,
+                  }}
+                >
+                  {activeTopic?.is_module ? (
+                    <Folder size={10.5} color="#8E8A94" style={{ flexShrink: 0 }} />
+                  ) : (
+                    <FileText size={10.5} color="#8E8A94" style={{ flexShrink: 0 }} />
+                  )}
                   <span
                     style={{
-                      height: 20,
-                      padding: "0 7px",
-                      borderRadius: 4,
-                      border: "1px solid #2A2A2A",
-                      backgroundColor: "#141414",
-                      color: "#B4AEBB",
-                      fontSize: 11,
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                      maxWidth: 180,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
                     }}
                   >
-                    <FileText size={10} color="#9E82A8" style={{ flexShrink: 0 }} />
-                    <span
-                      style={{
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {activeTopic.name} ({activeSection})
-                    </span>
+                    {activeTopic
+                      ? `Open: ${activeTopic.name} · ${formatSectionDisplay(activeSection)}`
+                      : "Open: No item selected"}
                   </span>
-                )}
+                </span>
               </div>
 
               {/* Borderless Auto-Growing Prompt Input */}
@@ -3460,9 +3450,11 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                 onKeyDown={handleKeyDown}
                 disabled={aiStatus.installState !== "ready"}
                 placeholder={
-                  scopedModule
-                    ? `Ask or organize in ${scopedModule.name}…`
-                    : "Ask Antigravity about All Notes… (@ relative path supported)"
+                  effectiveModule
+                    ? `Ask or organize in ${effectiveModule.name}…`
+                    : scopeMode === "current" && activeTopic
+                      ? `Ask about ${activeTopic.name}…`
+                      : "Ask Antigravity across All Modules… (@ relative path supported)"
                 }
                 aria-label="Antigravity prompt input"
                 rows={1}
@@ -3498,6 +3490,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                     position: "relative",
                     display: "flex",
                     alignItems: "center",
+                    flexWrap: "wrap",
                     gap: 5,
                     minWidth: 0,
                     flex: 1,
@@ -3510,6 +3503,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                     disabled={aiStatus.working || switchingConfig}
                     onClick={() => {
                       setEffortMenuOpen(false);
+                      setScopeMenuOpen(false);
                       setModelMenuOpen((v) => !v);
                       setUsageViewOpen(false);
                     }}
@@ -4224,6 +4218,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                       onClick={() => {
                         setModelMenuOpen(false);
                         setUsageViewOpen(false);
+                        setScopeMenuOpen(false);
                         setEffortMenuOpen((v) => !v);
                       }}
                       className={`icon-hover-box folium-focus-ring${effortMenuOpen ? " icon-hover-box--active" : ""}`}
@@ -4333,6 +4328,197 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                               </button>
                             );
                           })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Scope Selector Dropdown (All Modules / Current Module) */}
+                  <div ref={scopeMenuRef} style={{ position: "relative", flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      aria-label="Module scope"
+                      aria-haspopup="listbox"
+                      aria-expanded={scopeMenuOpen}
+                      title={
+                        scopedModule
+                          ? `Locked by Explorer Module View (${scopedModule.name})`
+                          : "Switch AI access between All Modules or Current Module"
+                      }
+                      onClick={() => {
+                        setModelMenuOpen(false);
+                        setUsageViewOpen(false);
+                        setEffortMenuOpen(false);
+                        setScopeMenuOpen((v) => !v);
+                      }}
+                      className={`icon-hover-box folium-focus-ring${scopeMenuOpen ? " icon-hover-box--active" : ""}`}
+                      style={{
+                        height: 22,
+                        padding: "0 7px",
+                        borderRadius: 4,
+                        border: scopeMenuOpen ? "1px solid #B48EAD" : "1px solid #352743",
+                        backgroundColor: scopeMenuOpen ? "#221A29" : "#1D1824",
+                        color: "#D8C2DE",
+                        fontSize: 10.5,
+                        fontWeight: 500,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {scopedModule ? (
+                        <Lock size={10} color="#B48EAD" style={{ flexShrink: 0 }} />
+                      ) : scopeMode === "current" ? (
+                        <Folder size={10.5} color="#B48EAD" style={{ flexShrink: 0 }} />
+                      ) : (
+                        <Globe size={10.5} color="#B48EAD" style={{ flexShrink: 0 }} />
+                      )}
+                      <span>{scopeMode === "current" ? "Current Module" : "All Modules"}</span>
+                      <ChevronDown
+                        size={11}
+                        color="#8E8A94"
+                        style={{
+                          flexShrink: 0,
+                          transform: scopeMenuOpen ? "rotate(180deg)" : "none",
+                          transition: "transform 120ms ease",
+                        }}
+                      />
+                    </button>
+
+                    {scopeMenuOpen && (
+                      <div
+                        role="dialog"
+                        aria-label="Module scope options"
+                        style={{
+                          position: "absolute",
+                          right: 0,
+                          bottom: "calc(100% + 8px)",
+                          width: 244,
+                          backgroundColor: "#1A181E",
+                          border: "1px solid #352743",
+                          borderRadius: 8,
+                          boxShadow: "0 12px 30px rgba(0, 0, 0, 0.72)",
+                          zIndex: 90,
+                          overflow: "hidden",
+                        }}
+                      >
+                        <div
+                          style={{
+                            padding: "6px 10px 5px",
+                            borderBottom: "1px solid #2A2431",
+                            fontSize: 11,
+                            fontWeight: 600,
+                            color: "#B8B2C2",
+                          }}
+                        >
+                          Scope
+                        </div>
+                        <div
+                          role="listbox"
+                          aria-label="Module scope choices"
+                          style={{
+                            padding: 4,
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 2,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={scopeMode === "all" && !scopedModule}
+                            data-value="all"
+                            disabled={Boolean(scopedModule)}
+                            className={`icon-hover-btn${scopeMode === "all" && !scopedModule ? " icon-hover-btn--active" : ""}`}
+                            onClick={() => {
+                              if (scopedModule) return;
+                              setScopeMode("all");
+                              setScopeMenuOpen(false);
+                            }}
+                            style={{
+                              width: "100%",
+                              padding: "6px 8px",
+                              borderRadius: 5,
+                              border: "none",
+                              backgroundColor:
+                                scopeMode === "all" && !scopedModule
+                                  ? "rgba(180, 142, 173, 0.14)"
+                                  : "transparent",
+                              color: scopedModule
+                                ? "#6C6774"
+                                : scopeMode === "all"
+                                  ? "#FFFFFF"
+                                  : "#D4CFD9",
+                              display: "flex",
+                              alignItems: "flex-start",
+                              justifyContent: "space-between",
+                              gap: 8,
+                              cursor: scopedModule ? "not-allowed" : "pointer",
+                              textAlign: "left",
+                            }}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 11.5, fontWeight: scopeMode === "all" && !scopedModule ? 600 : 500 }}>
+                                All Modules
+                              </div>
+                              <div style={{ fontSize: 10, color: scopedModule ? "#6C6774" : "#8E8A94", marginTop: 1 }}>
+                                {scopedModule
+                                  ? `Locked by Explorer Module View (${scopedModule.name})`
+                                  : "Access all modules & notes in your workspace"}
+                              </div>
+                            </div>
+                            {scopeMode === "all" && !scopedModule && (
+                              <Check size={12} color="#D8C2DE" style={{ marginTop: 2, flexShrink: 0 }} />
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={scopeMode === "current"}
+                            data-value="current"
+                            className={`icon-hover-btn${scopeMode === "current" ? " icon-hover-btn--active" : ""}`}
+                            onClick={() => {
+                              setScopeMode("current");
+                              setScopeMenuOpen(false);
+                            }}
+                            style={{
+                              width: "100%",
+                              padding: "6px 8px",
+                              borderRadius: 5,
+                              border: "none",
+                              backgroundColor:
+                                scopeMode === "current"
+                                  ? "rgba(180, 142, 173, 0.14)"
+                                  : "transparent",
+                              color: scopeMode === "current" ? "#FFFFFF" : "#D4CFD9",
+                              display: "flex",
+                              alignItems: "flex-start",
+                              justifyContent: "space-between",
+                              gap: 8,
+                              cursor: "pointer",
+                              textAlign: "left",
+                            }}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 11.5, fontWeight: scopeMode === "current" ? 600 : 500 }}>
+                                Current Module
+                              </div>
+                              <div style={{ fontSize: 10, color: "#8E8A94", marginTop: 1 }}>
+                                {effectiveModule
+                                  ? `Restrict strictly to "${effectiveModule.name}"`
+                                  : activeModule
+                                    ? `Restrict strictly to "${activeModule.name}"`
+                                    : activeTopic
+                                      ? `Only open note "${activeTopic.name}"`
+                                      : "Open a module or note to scope"}
+                              </div>
+                            </div>
+                            {scopeMode === "current" && (
+                              <Check size={12} color="#D8C2DE" style={{ marginTop: 2, flexShrink: 0 }} />
+                            )}
+                          </button>
                         </div>
                       </div>
                     )}

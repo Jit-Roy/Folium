@@ -1230,6 +1230,22 @@ public class E2eCaptionLagCheck {
       modelBtn?.click();
       await new Promise(r => setTimeout(r, 100));
 
+      const scopeBtn = panel?.querySelector("button[aria-label='Module scope']");
+      const effortTrigger = panel?.querySelector("button[aria-label='Thinking level']");
+      scopeBtn?.click();
+      await new Promise(r => setTimeout(r, 100));
+      const scopeDlg = panel?.querySelector("[role='dialog'][aria-label='Module scope options']");
+      const scopeDlgText = scopeDlg?.textContent || "";
+      const hasScopeDropdown = Boolean(
+        scopeBtn &&
+          effortTrigger &&
+          scopeBtn.getBoundingClientRect().left >= effortTrigger.getBoundingClientRect().right - 2 &&
+          scopeDlgText.includes("All Modules") &&
+          scopeDlgText.includes("Current Module"),
+      );
+      scopeBtn?.click();
+      await new Promise(r => setTimeout(r, 80));
+
       const scrollTopBtn = panel?.querySelector("button[aria-label='Scroll to top']");
       const scrollBotBtn = panel?.querySelector("button[aria-label='Scroll to bottom']");
       const copyUserBtn = panel?.querySelector("button[aria-label='Copy user message']");
@@ -1299,6 +1315,7 @@ public class E2eCaptionLagCheck {
 
       return JSON.stringify({
         hasAllEfforts,
+        hasScopeDropdown,
         modelBtnCleanLabel,
         hasPaidModelsAndUpgrade,
         hasChatScrollAndUserActions,
@@ -1320,6 +1337,7 @@ public class E2eCaptionLagCheck {
     noteHasCopyPath &&
       modHasCopyPath &&
       chatUiCheck.hasAllEfforts &&
+      chatUiCheck.hasScopeDropdown &&
       chatUiCheck.modelBtnCleanLabel &&
       chatUiCheck.hasPaidModelsAndUpgrade &&
       chatUiCheck.hasChatScrollAndUserActions &&
