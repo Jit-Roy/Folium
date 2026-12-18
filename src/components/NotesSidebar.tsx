@@ -5,6 +5,7 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ClipboardPaste,
+  Copy,
   Edit3,
   FileInput,
   FilePlus,
@@ -45,6 +46,8 @@ interface NotesSidebarProps {
   onFlushBeforeExport?: () => Promise<void>;
   onOpenSettings: () => void;
   onCollapseSidebar: () => void;
+  scopedRootId: number | null;
+  onChangeScopedRootId: (id: number | null) => void;
   initialAppState: Record<string, string>;
   onPersistState: (patch: Record<string, string>) => void;
 }
@@ -57,17 +60,13 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
   onFlushBeforeExport,
   onOpenSettings,
   onCollapseSidebar,
+  scopedRootId,
+  onChangeScopedRootId,
   initialAppState,
   onPersistState,
 }) => {
   const [search, setSearch] = useState("");
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [scopedRootId, setScopedRootId] = useState<number | null>(() => {
-    const raw = initialAppState["explorer_scoped_root_id"];
-    if (!raw) return null;
-    const n = Number(raw);
-    return Number.isNaN(n) ? null : n;
-  });
   const [filesSectionCollapsed, setFilesSectionCollapsed] = useState(
     () => initialAppState["explorer_files_collapsed"] === "true",
   );
@@ -113,13 +112,11 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
 
   useEffect(() => {
     onPersistState({
-      explorer_scoped_root_id: scopedRootId !== null ? String(scopedRootId) : "",
       explorer_files_collapsed: String(filesSectionCollapsed),
       notes_tree_expanded_ids: JSON.stringify(Array.from(expandedIds)),
       notes_tree_collapsed_all: String(collapsedAll),
     });
   }, [
-    scopedRootId,
     filesSectionCollapsed,
     expandedIds,
     collapsedAll,
@@ -172,7 +169,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
   // Clear scopedRootId / cutTopicIds / multiSelectedIds / treeFocus if topics were deleted
   useEffect(() => {
     if (scopedRootId !== null && topics.length > 0 && !topicsById.has(scopedRootId)) {
-      setScopedRootId(null);
+      onChangeScopedRootId(null);
     }
     setCutTopicIds((prev) => {
       const next = prev.filter((id) => topicsById.has(id));
@@ -185,7 +182,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     if (treeFocus?.kind === "node" && topics.length > 0 && !topicsById.has(treeFocus.id)) {
       setTreeFocus(null);
     }
-  }, [scopedRootId, treeFocus, topics.length, topicsById]);
+  }, [scopedRootId, onChangeScopedRootId, treeFocus, topics.length, topicsById]);
 
   useEffect(() => {
     if (selectedTopicId !== null) {
@@ -201,10 +198,43 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     return node.is_module || (childrenMap.get(node.id)?.length ?? 0) > 0;
   };
 
-  // Items eligible for the top dropdown: all root Modules
-  const rootFolders = useMemo(() => {
-    const roots = childrenMap.get(null) ?? [];
-    return roots.filter((r) => isModule(r));
+  const buildRelativePath = (nodeId: number): string => {
+    const parts: string[] = [];
+    const seen = new Set<number>();
+    let cur: number | null = nodeId;
+    while (cur !== null && !seen.has(cur)) {
+      seen.add(cur);
+      const t = topicsById.get(cur);
+      if (!t) break;
+      parts.unshift(t.name);
+      cur = t.parent_id ?? null;
+    }
+    return parts.join("/");
+  };
+
+  const copyRelativePath = (nodeId: number) => {
+    const relPath = buildRelativePath(nodeId);
+    if (!relPath) return;
+    navigator.clipboard?.writeText(relPath).catch(() => {});
+  };
+
+  // Items eligible for the top dropdown: all Modules recursively (top-level & nested)
+  const moduleDropdownEntries = useMemo(() => {
+    const out: Array<{ node: TopicNode; depth: number }> = [];
+    const seen = new Set<number>();
+    const walk = (parentId: number | null, depth: number) => {
+      const children = childrenMap.get(parentId) ?? [];
+      for (const child of children) {
+        if (seen.has(child.id)) continue;
+        if (child.is_module || (childrenMap.get(child.id)?.length ?? 0) > 0) {
+          seen.add(child.id);
+          out.push({ node: child, depth });
+          walk(child.id, depth + 1);
+        }
+      }
+    };
+    walk(null, 0);
+    return out;
   }, [childrenMap]);
 
   const scopedRootTopic = scopedRootId !== null ? topicsById.get(scopedRootId) ?? null : null;
@@ -340,7 +370,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
     setConfirmDeleteId(null);
     const deleted = await api.deleteTopic(id);
     if (scopedRootId !== null && deleted.includes(scopedRootId)) {
-      setScopedRootId(null);
+      onChangeScopedRootId(null);
     }
     setCutTopicIds((prev) => prev.filter((cid) => !deleted.includes(cid)));
     setMultiSelectedIds((prev) => prev.filter((sid) => !deleted.includes(sid)));
@@ -358,7 +388,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
       for (const d of deleted) allDeleted.add(d);
     }
     if (scopedRootId !== null && allDeleted.has(scopedRootId)) {
-      setScopedRootId(null);
+      onChangeScopedRootId(null);
     }
     setCutTopicIds((prev) => prev.filter((cid) => !allDeleted.has(cid)));
     setMultiSelectedIds((prev) => prev.filter((sid) => !allDeleted.has(sid)));
@@ -951,17 +981,23 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                     icon: <Package size={13} />,
                     onClick: () => handleExportFolium(node, nodeIsModule),
                   });
-                  if (nodeIsModule && node.parent_id === null) {
+                  if (nodeIsModule) {
                     items.push({
                       key: "zoom",
                       label: scopedRootId === node.id ? "Show All Notes" : "Open Module View",
                       icon: <FolderOpen size={13} />,
                       onClick: () => {
-                        setScopedRootId(scopedRootId === node.id ? null : node.id);
+                        onChangeScopedRootId(scopedRootId === node.id ? null : node.id);
                       },
                     });
                   }
                   items.push(
+                    {
+                      key: "copy-path",
+                      label: "Copy Path",
+                      icon: <Copy size={13} />,
+                      onClick: () => copyRelativePath(node.id),
+                    },
                     {
                       key: "rename",
                       label: "Rename",
@@ -1276,7 +1312,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
             <button
               type="button"
               onClick={() => {
-                setScopedRootId(null);
+                onChangeScopedRootId(null);
                 setDropdownOpen(false);
               }}
               style={{
@@ -1319,27 +1355,27 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
               MODULES
             </div>
 
-            {rootFolders.length === 0 ? (
+            {moduleDropdownEntries.length === 0 ? (
               <div style={{ padding: "6px 10px", fontSize: 11.5, color: "#666666" }}>
                 Create a module (+Folder) to scope into it cleanly.
               </div>
             ) : (
-              rootFolders.map((folder) => {
+              moduleDropdownEntries.map(({ node: folder, depth }) => {
                 const active = scopedRootId === folder.id;
                 return (
                   <button
                     key={folder.id}
                     type="button"
                     onClick={() => {
-                      setScopedRootId(folder.id);
+                      onChangeScopedRootId(folder.id);
                       setDropdownOpen(false);
                     }}
                     style={{
                       width: "100%",
                       display: "flex",
                       alignItems: "center",
-                      gap: 8,
-                      padding: "7px 10px",
+                      gap: 7,
+                      padding: `6px 10px 6px ${10 + Math.min(depth, 5) * 14}px`,
                       borderRadius: 5,
                       border: "none",
                       backgroundColor: active ? "#2D2036" : "transparent",
@@ -1350,7 +1386,7 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                       textAlign: "left",
                     }}
                   >
-                    <Folder size={14} style={{ color: "#B48EAD", flexShrink: 0 }} />
+                    <Folder size={13} style={{ color: "#B48EAD", flexShrink: 0 }} />
                     <span
                       style={{
                         flex: 1,
@@ -1527,11 +1563,27 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
                 icon: <Package size={13} />,
                 onClick: () => handleExportFolium(scopedRootTopic, true),
               },
+              ...(scopedRootTopic.parent_id !== null
+                ? [
+                    {
+                      key: "zoom-parent",
+                      label: "Open Parent Module",
+                      icon: <FolderOpen size={13} />,
+                      onClick: () => onChangeScopedRootId(scopedRootTopic.parent_id),
+                    },
+                  ]
+                : []),
               {
                 key: "zoom-out",
                 label: "Show All Notes",
                 icon: <FolderOpen size={13} />,
-                onClick: () => setScopedRootId(null),
+                onClick: () => onChangeScopedRootId(null),
+              },
+              {
+                key: "copy-path",
+                label: "Copy Path",
+                icon: <Copy size={13} />,
+                onClick: () => copyRelativePath(scopedRootTopic.id),
               },
               {
                 key: "rename",
@@ -1757,15 +1809,33 @@ export const NotesSidebar: React.FC<NotesSidebarProps> = React.memo(({
             },
           ];
           if (scopedRootTopic) {
-            items.push(
-              { type: "divider", key: "d-scope" },
-              {
-                key: "show-all",
-                label: "Back to All Notes",
-                icon: <FolderOpen size={13} />,
-                onClick: () => setScopedRootId(null),
-              },
-            );
+            if (scopedRootTopic.parent_id !== null) {
+              items.push(
+                { type: "divider", key: "d-scope" },
+                {
+                  key: "up-parent",
+                  label: "Open Parent Module",
+                  icon: <FolderOpen size={13} />,
+                  onClick: () => onChangeScopedRootId(scopedRootTopic.parent_id),
+                },
+                {
+                  key: "show-all",
+                  label: "Back to All Notes",
+                  icon: <FolderOpen size={13} />,
+                  onClick: () => onChangeScopedRootId(null),
+                },
+              );
+            } else {
+              items.push(
+                { type: "divider", key: "d-scope" },
+                {
+                  key: "show-all",
+                  label: "Back to All Notes",
+                  icon: <FolderOpen size={13} />,
+                  onClick: () => onChangeScopedRootId(null),
+                },
+              );
+            }
           }
           setCtxMenu({ x: e.clientX, y: e.clientY, items });
         }}

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Extension } from "@tiptap/core";
+import { DOMParser as PMDOMParser } from "@tiptap/pm/model";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import { NodeSelection, Plugin, TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
@@ -29,6 +30,7 @@ import {
   Eye,
   EyeOff,
   FileCode2,
+  FileDiff,
   FileOutput,
   FileText,
   Folder,
@@ -61,6 +63,22 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import {
+  applyBlockEditToHtmlDoc,
+  applyBlockEditTransaction,
+  computeHighlightRangesForPlan,
+  computeSha256HexSync,
+  getTopLevelBlockRanges,
+  planBlockEdit,
+  type BlockEditPlan,
+} from "../lib/aiBlockEdit";
+import {
+  AiProposalHighlight,
+  setEditorAiHighlightRanges,
+  type AiInlineReviewCallbacks,
+  type HighlightRange,
+  type InlineReviewHunk,
+} from "../lib/aiProposalHighlightExtension";
+import {
   ColumnCell,
   ColumnLayout,
   type ColumnLayoutPreset,
@@ -92,8 +110,10 @@ import type {
   TopicNode,
 } from "../types";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
+import type { ReviewChangesSession, StagedProposal } from "./AntigravityPanel";
 import type { OutlineEntry } from "./KnowledgePanel";
 import { buildSubtopicsTreeMarkdown, ModuleSubtopicsView } from "./ModuleSubtopicsView";
+import { ReviewChangesView } from "./ReviewChangesView";
 import { SidebarResizer } from "./SidebarResizer";
 
 const SECTION_ITEMS: { key: SectionType; label: string; icon: React.ReactNode }[] = [
@@ -480,6 +500,55 @@ function insertImagesSmart(ed: Editor, imgNodes: Record<string, any>[]) {
     .run();
 }
 
+export interface AiActiveNoteSnapshot {
+  topicId: number | null;
+  section: StorageSectionType;
+  isModule: boolean;
+  isLocked: boolean;
+  editableInV1: boolean;
+  markdown: string;
+  baseHash: string;
+  html?: string;
+}
+
+export interface AiEditorBridge {
+  getActiveSnapshot: () => AiActiveNoteSnapshot;
+  stageEdit: (params: {
+    id: number;
+    oldStr: string;
+    newStr: string;
+    baseHash: string;
+    summary?: string;
+  }) =>
+    | { ok: true; plan: BlockEditPlan; highlightRanges: HighlightRange[] }
+    | { ok: false; error: string };
+  applyProposal: (plan: BlockEditPlan) => { ok: true } | { ok: false; error: string };
+  undoLastEdit: () => boolean;
+  setPendingHighlights: (
+    proposals: { id: string; plan: BlockEditPlan; stale?: boolean }[],
+    callbacks?: AiInlineReviewCallbacks,
+  ) => void;
+  switchToSection: (section: string) => void;
+  restoreHtml: (topicId: number, section: string, html: string) => void;
+  convertHtmlToMarkdown: (html: string) => { markdown: string; hash: string };
+  stageEditFromHtml: (params: {
+    id: number;
+    section: string;
+    html: string;
+    oldStr: string;
+    newStr: string;
+    baseHash: string;
+    summary?: string;
+  }) => { ok: true; plan: BlockEditPlan } | { ok: false; error: string };
+  applyProposalToHtml: (
+    html: string,
+    plan: BlockEditPlan,
+  ) => { ok: true; nextHtml: string; nextHash: string } | { ok: false; error: string };
+  getCachedHtml: (topicId: number, section: string) => string | undefined;
+  setCachedHtml: (topicId: number, section: string, html: string) => void;
+  listCachedEntries: () => { key: string; topicId: number; section: string; html: string }[];
+}
+
 interface Props {
   openTabIds: number[];
   activeTopicId: number | null;
@@ -493,10 +562,22 @@ interface Props {
   onOutlineChange: (items: OutlineEntry[]) => void;
   jumpToPosRef: React.MutableRefObject<((pos: number) => void) | null>;
   exportActionsRef?: React.MutableRefObject<{ exportMarkdown: () => void; exportFolium: () => void } | null>;
+  aiEditorBridgeRef?: React.MutableRefObject<AiEditorBridge | null>;
+  onActiveSectionChange?: (section: StorageSectionType) => void;
+  onLiveDocHashChange?: (topicId: number | null, hash: string | null) => void;
+  hasPendingProposalsRef?: React.MutableRefObject<boolean>;
   onOverlayOpenChange?: (open: boolean) => void;
   initialAppState: Record<string, string>;
   onPersistState: (patch: Record<string, string>) => void;
   registerFlush: (fn: () => Promise<void>) => () => void;
+  reviewSession?: ReviewChangesSession | null;
+  reviewActive?: boolean;
+  proposals?: StagedProposal[];
+  onActivateReviewTab?: () => void;
+  onCloseReviewTab?: () => void;
+  onAcceptProposal?: (id: string) => void;
+  onRejectProposal?: (id: string) => void;
+  onOpenReviewNote?: (topicId: number, section: string) => void;
 }
 
 const CodeMarkSplitGuard = Extension.create({
@@ -525,7 +606,7 @@ const CodeMarkSplitGuard = Extension.create({
   },
 });
 
-export const NoteEditorView: React.FC<Props> = ({
+export const NoteEditorView: React.FC<Props> = React.memo(({
   openTabIds,
   activeTopicId,
   pinnedIds,
@@ -538,10 +619,22 @@ export const NoteEditorView: React.FC<Props> = ({
   onOutlineChange,
   jumpToPosRef,
   exportActionsRef,
+  aiEditorBridgeRef,
+  onActiveSectionChange,
+  onLiveDocHashChange,
+  hasPendingProposalsRef,
   onOverlayOpenChange,
   initialAppState,
   onPersistState,
   registerFlush,
+  reviewSession = null,
+  reviewActive = false,
+  proposals = [],
+  onActivateReviewTab,
+  onCloseReviewTab,
+  onAcceptProposal,
+  onRejectProposal,
+  onOpenReviewNote,
 }) => {
   const [section, setSection] = useState<SectionType>(() => {
     const saved = initialAppState["active_note_section"] as SectionType | undefined;
@@ -635,6 +728,10 @@ export const NoteEditorView: React.FC<Props> = ({
     isReadOnlyModuleSubtopics || (currentLoadKey !== "" && loadedKey === currentLoadKey);
   const viewModeRef = useRef<"canvas" | "raw" | "split">(viewMode);
   const editorRef = useRef<Editor | null>(null);
+  const latestPendingReviewRef = useRef<{
+    proposals: { id: string; plan: BlockEditPlan; stale?: boolean }[];
+    callbacks?: AiInlineReviewCallbacks;
+  }>({ proposals: [] });
   const blockLineRangesRef = useRef<BlockLineRange[]>([]);
   const scrollLockRef = useRef<{ source: "raw" | "canvas" | null; timer: number | null }>({
     source: null,
@@ -645,6 +742,8 @@ export const NoteEditorView: React.FC<Props> = ({
   effectiveSectionRef.current = effectiveSection;
   isReadOnlyModuleSubtopicsRef.current = isReadOnlyModuleSubtopics;
   viewModeRef.current = viewMode;
+  const isLockedRef = useRef(isLocked);
+  isLockedRef.current = isLocked;
 
   const pendingDirtyRef = useRef<{
     topicId: number;
@@ -851,6 +950,11 @@ export const NoteEditorView: React.FC<Props> = ({
         return html;
       }
       pendingDirtyRef.current = { topicId, section: sec, html };
+      if (hasPendingProposalsRef?.current && onLiveDocHashChange) {
+        const mdNow = tiptapJsonToMarkdownWithLineMap(ed.getJSON()).markdown;
+        onLiveDocHashChange(topicId, computeSha256HexSync(mdNow));
+      }
+
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
         persistEditor(topicId, sec, html);
@@ -999,6 +1103,7 @@ export const NoteEditorView: React.FC<Props> = ({
       MathInline,
       MathBlock,
       CodeMarkSplitGuard,
+      AiProposalHighlight,
     ],
     editorProps: {
       attributes: {
@@ -1131,6 +1236,11 @@ export const NoteEditorView: React.FC<Props> = ({
         }
       }
 
+      if (hasPendingProposalsRef?.current && onLiveDocHashChange) {
+        const mdNow = tiptapJsonToMarkdownWithLineMap(ed.getJSON()).markdown;
+        onLiveDocHashChange(tId, computeSha256HexSync(mdNow));
+      }
+
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = null;
@@ -1164,6 +1274,305 @@ export const NoteEditorView: React.FC<Props> = ({
       jumpToPosRef.current = null;
     };
   }, [editor, jumpToPosRef]);
+
+  useEffect(() => {
+    onActiveSectionChange?.(effectiveSection);
+  }, [effectiveSection, onActiveSectionChange]);
+
+  useEffect(() => {
+    if (!aiEditorBridgeRef) return;
+    aiEditorBridgeRef.current = {
+      getActiveSnapshot: () => {
+        const ed = editorRef.current;
+        const tId = activeTopicIdRef.current;
+        const sec = effectiveSectionRef.current;
+        const isMod = Boolean(tId ? topicsById.get(tId)?.is_module : false);
+        const locked = isLockedRef.current;
+        const editable = Boolean(
+          ed &&
+            !ed.isDestroyed &&
+            tId !== null &&
+            !locked &&
+            !isReadOnlyModuleSubtopicsRef.current,
+        );
+        if (pendingRawRef.current && ed && !ed.isDestroyed) {
+          const r = pendingRawRef.current;
+          applyRawToEditor(r.topicId, r.section, r.md, false);
+        }
+        const markdown =
+          ed && !ed.isDestroyed && tId !== null && !isReadOnlyModuleSubtopicsRef.current
+            ? tiptapJsonToMarkdownWithLineMap(ed.getJSON()).markdown
+            : isReadOnlyModuleSubtopicsRef.current && tId !== null
+              ? buildSubtopicsTreeMarkdown(
+                  topicsById.get(tId) ?? {
+                    id: tId,
+                    name: "",
+                    order_index: 0,
+                    parent_id: null,
+                    tag_ids: [],
+                    is_module: true,
+                  },
+                  topicsById,
+                )
+              : "";
+        return {
+          topicId: tId,
+          section: sec,
+          isModule: isMod,
+          isLocked: locked,
+          editableInV1: editable,
+          markdown,
+          baseHash: computeSha256HexSync(markdown),
+          html: ed && !ed.isDestroyed ? ed.getHTML() : undefined,
+        };
+      },
+      stageEdit: ({ id, oldStr, newStr, baseHash, summary }) => {
+        const ed = editorRef.current;
+        if (!ed || ed.isDestroyed || activeTopicIdRef.current === null) {
+          return { ok: false, error: "No active note is open in Folium." };
+        }
+        if (activeTopicIdRef.current !== id) {
+          return {
+            ok: false,
+            error: `Only the currently open note (id=${activeTopicIdRef.current}) can be edited in v1. Note id=${id} is read-only.`,
+          };
+        }
+        if (isLockedRef.current) {
+          return { ok: false, error: "The active note is locked and cannot be edited." };
+        }
+        if (isReadOnlyModuleSubtopicsRef.current) {
+          return { ok: false, error: "Module Subtopics view is read-only." };
+        }
+        if (pendingRawRef.current) {
+          const r = pendingRawRef.current;
+          applyRawToEditor(r.topicId, r.section, r.md, false);
+        }
+        const planned = planBlockEdit({
+          topicId: id,
+          docJson: ed.getJSON(),
+          section: effectiveSectionRef.current,
+          oldStr,
+          newStr,
+          baseHash,
+          summary,
+        });
+        if (!planned.ok) return planned;
+        const highlightRanges = computeHighlightRangesForPlan(ed.state.doc, planned.plan);
+        return { ok: true, plan: planned.plan, highlightRanges };
+      },
+      applyProposal: (plan) => {
+        const ed = editorRef.current;
+        if (
+          !ed ||
+          ed.isDestroyed ||
+          activeTopicIdRef.current !== plan.topicId ||
+          effectiveSectionRef.current !== plan.section
+        ) {
+          return { ok: false, error: "Open the target note and section to apply this edit." };
+        }
+        if (isLockedRef.current || isReadOnlyModuleSubtopicsRef.current) {
+          return { ok: false, error: "Note is locked or read-only." };
+        }
+        if (pendingRawRef.current) {
+          const r = pendingRawRef.current;
+          applyRawToEditor(r.topicId, r.section, r.md, false);
+        }
+        const res = applyBlockEditTransaction(ed, plan);
+        if (res.ok && onLiveDocHashChange) {
+          const mdNow = tiptapJsonToMarkdownWithLineMap(ed.getJSON()).markdown;
+          onLiveDocHashChange(plan.topicId, computeSha256HexSync(mdNow));
+        }
+        return res;
+      },
+      undoLastEdit: () => {
+        const ed = editorRef.current;
+        if (!ed || ed.isDestroyed) return false;
+        const ok = ed.commands.undo();
+        if (ok && onLiveDocHashChange && activeTopicIdRef.current !== null) {
+          const mdNow = tiptapJsonToMarkdownWithLineMap(ed.getJSON()).markdown;
+          onLiveDocHashChange(activeTopicIdRef.current, computeSha256HexSync(mdNow));
+        }
+        return ok;
+      },
+      setPendingHighlights: (proposals, callbacks) => {
+        latestPendingReviewRef.current = { proposals, callbacks };
+        const ed = editorRef.current;
+        if (!ed || ed.isDestroyed || !isNoteLoadedRef.current) return;
+        const tId = activeTopicIdRef.current;
+        const sec = effectiveSectionRef.current;
+        const blockRanges = getTopLevelBlockRanges(ed.state.doc);
+        const docSize = ed.state.doc.content.size;
+        const hunks: InlineReviewHunk[] = [];
+        for (const item of proposals) {
+          const p = item.plan;
+          if (p.topicId !== tId || p.section !== sec) continue;
+          let removedRanges: HighlightRange[] = [];
+          let insertPos = docSize;
+          if (p.isEmptyNoteReplace) {
+            removedRanges = [];
+            insertPos = 0;
+          } else if (p.isInsertion) {
+            removedRanges = [];
+            if (p.startBlockIndex >= blockRanges.length) {
+              insertPos = docSize;
+            } else {
+              insertPos = blockRanges[Math.max(0, p.startBlockIndex)].from;
+            }
+          } else {
+            removedRanges = computeHighlightRangesForPlan(ed.state.doc, p);
+            if (removedRanges.length > 0) {
+              insertPos = removedRanges[removedRanges.length - 1].to;
+            } else if (p.startBlockIndex < blockRanges.length) {
+              insertPos = blockRanges[Math.max(0, p.startBlockIndex)].to;
+            }
+          }
+          hunks.push({
+            proposalId: item.id,
+            insertPos,
+            isEmptyReplace: Boolean(p.isEmptyNoteReplace),
+            removedRanges,
+            replacementMarkdown: p.replacementMarkdown,
+            section: p.section,
+            diffAddedCount: p.diffAdded.length,
+            diffRemovedCount: p.diffRemoved.length,
+            summary: p.summary,
+            stale: Boolean(item.stale),
+          });
+        }
+        setEditorAiHighlightRanges(ed, { hunks, callbacks });
+      },
+      switchToSection: (targetSec: string) => {
+        if (targetSec === "OVERVIEW" || targetSec === "SUBTOPICS") {
+          setModuleSection(targetSec as ModuleSectionType);
+          return;
+        }
+        if (targetSec === "NOTES_STUDY") {
+          setSection("NOTES");
+          setCopyModeBySection((prev) => ({ ...prev, NOTES: "study" }));
+          return;
+        }
+        if (targetSec === "QUESTIONS_STUDY") {
+          setSection("QUESTIONS");
+          setCopyModeBySection((prev) => ({ ...prev, QUESTIONS: "study" }));
+          return;
+        }
+        if (["NOTES", "QUESTIONS", "RESOURCES", "SUB TOPICS"].includes(targetSec)) {
+          setSection(targetSec as SectionType);
+          if (targetSec === "NOTES" || targetSec === "QUESTIONS") {
+            setCopyModeBySection((prev) => ({ ...prev, [targetSec]: "master" }));
+          }
+        }
+      },
+      restoreHtml: (topicId: number, sec: string, html: string) => {
+        const cleanHtml = html && html.trim() ? html : "<p></p>";
+        noteCacheRef.current.set(`${topicId}:${sec}`, cleanHtml);
+        const ed = editorRef.current;
+        if (
+          ed &&
+          !ed.isDestroyed &&
+          activeTopicIdRef.current === topicId &&
+          effectiveSectionRef.current === sec
+        ) {
+          const container = document.createElement("div");
+          container.innerHTML = cleanHtml;
+          const parsedDoc = PMDOMParser.fromSchema(ed.schema).parse(container);
+          ed.view.dispatch(
+            ed.state.tr.replaceWith(0, ed.state.doc.content.size, parsedDoc.content),
+          );
+          if (viewModeRef.current === "canvas") {
+            markdownStaleRef.current = true;
+          } else {
+            syncMarkdownFromEditor(ed);
+          }
+          extractOutline(ed.state.doc);
+          updateQaStats(ed.state.doc);
+          void persistEditor(topicId, sec as StorageSectionType, ed.getHTML(), true);
+          if (onLiveDocHashChange) {
+            const mdNow = tiptapJsonToMarkdownWithLineMap(ed.getJSON()).markdown;
+            onLiveDocHashChange(topicId, computeSha256HexSync(mdNow));
+          }
+        } else {
+          void api.saveNote(topicId, sec, cleanHtml, true);
+        }
+      },
+      convertHtmlToMarkdown: (html: string) => {
+        const ed = editorRef.current;
+        if (!ed || !html || !html.trim()) {
+          return { markdown: "", hash: computeSha256HexSync("") };
+        }
+        const container = document.createElement("div");
+        container.innerHTML = html;
+        const parsedDoc = PMDOMParser.fromSchema(ed.schema).parse(container);
+        const markdown = tiptapJsonToMarkdownWithLineMap(parsedDoc.toJSON()).markdown;
+        return { markdown, hash: computeSha256HexSync(markdown) };
+      },
+      stageEditFromHtml: ({ id, section, html, oldStr, newStr, baseHash, summary }) => {
+        const ed = editorRef.current;
+        if (!ed || ed.isDestroyed) {
+          return { ok: false, error: "Editor schema is not ready." };
+        }
+        if (section === "SUBTOPICS") {
+          return { ok: false, error: "Module Subtopics view is read-only." };
+        }
+        const container = document.createElement("div");
+        container.innerHTML = html && html.trim() ? html : "<p></p>";
+        const parsedDoc = PMDOMParser.fromSchema(ed.schema).parse(container);
+        const planned = planBlockEdit({
+          topicId: id,
+          docJson: parsedDoc.toJSON(),
+          section,
+          oldStr,
+          newStr,
+          baseHash,
+          summary,
+        });
+        if (!planned.ok) return planned;
+        return { ok: true, plan: planned.plan };
+      },
+      applyProposalToHtml: (html, plan) => {
+        const ed = editorRef.current;
+        if (!ed || ed.isDestroyed) {
+          return { ok: false, error: "Editor schema is not ready." };
+        }
+        return applyBlockEditToHtmlDoc(ed.schema, html, plan);
+      },
+      getCachedHtml: (topicId: number, sec: string) => noteCacheRef.current.get(`${topicId}:${sec}`),
+      setCachedHtml: (topicId: number, sec: string, html: string) => {
+        noteCacheRef.current.set(`${topicId}:${sec}`, html);
+      },
+      listCachedEntries: () => {
+        const out: { key: string; topicId: number; section: string; html: string }[] = [];
+        for (const [k, html] of noteCacheRef.current.entries()) {
+          const [idStr, ...rest] = k.split(":");
+          const topicId = Number(idStr);
+          if (Number.isFinite(topicId)) {
+            out.push({ key: k, topicId, section: rest.join(":"), html });
+          }
+        }
+        return out;
+      },
+    };
+    return () => {
+      if (aiEditorBridgeRef) aiEditorBridgeRef.current = null;
+    };
+  }, [
+    aiEditorBridgeRef,
+    applyRawToEditor,
+    extractOutline,
+    onLiveDocHashChange,
+    persistEditor,
+    syncMarkdownFromEditor,
+    topicsById,
+    updateQaStats,
+  ]);
+
+  useEffect(() => {
+    if (!loadedKey) return;
+    aiEditorBridgeRef?.current?.setPendingHighlights(
+      latestPendingReviewRef.current.proposals,
+      latestPendingReviewRef.current.callbacks,
+    );
+  }, [loadedKey, aiEditorBridgeRef]);
 
   useLayoutEffect(() => {
     if (!editor || activeTopicId === null) {
@@ -1240,6 +1649,10 @@ export const NoteEditorView: React.FC<Props> = ({
           : "Saved",
       );
       setLoadedKey(key);
+      if (onLiveDocHashChange) {
+        const mdNow = tiptapJsonToMarkdownWithLineMap(editor.getJSON()).markdown;
+        onLiveDocHashChange(targetTopicId, computeSha256HexSync(mdNow));
+      }
       void flushPendingSave();
       return;
     }
@@ -1322,6 +1735,10 @@ export const NoteEditorView: React.FC<Props> = ({
         updateQaStats(editor.state.doc);
         setSaveStatus("Saved");
         setLoadedKey(key);
+        if (onLiveDocHashChange) {
+          const mdNow = tiptapJsonToMarkdownWithLineMap(editor.getJSON()).markdown;
+          onLiveDocHashChange(targetTopicId, computeSha256HexSync(mdNow));
+        }
       } catch (err) {
         console.error("Failed to load note:", err);
         setSaveStatus("Error loading");
@@ -2951,7 +3368,7 @@ ${body}
           {openTabIds.map((id) => {
             const t = topicsById.get(id);
             if (!t) return null;
-            const active = id === activeTopicId;
+            const active = id === activeTopicId && !reviewActive;
             const pinned = pinnedIds.includes(id);
             const locked = lockedIds.includes(id);
             return (
@@ -3010,10 +3427,60 @@ ${body}
               </div>
             );
           })}
+          {reviewSession && (
+            <div
+              key="__review__"
+              data-testid="review-editor-tab"
+              onClick={() => onActivateReviewTab?.()}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                padding: "0 8px 0 12px",
+                backgroundColor: reviewActive ? "#2D2036" : "#121212",
+                borderRight: "1px solid #2a2a2a",
+                color: reviewActive ? "#B48EAD" : "#FFFFFF",
+                cursor: "pointer",
+                fontSize: 13,
+                fontWeight: reviewActive ? 600 : 400,
+                minWidth: 96,
+                maxWidth: 160,
+                flexShrink: 0,
+              }}
+            >
+              <FileDiff size={13} style={{ color: "#B48EAD", flexShrink: 0 }} />
+              <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                Review
+              </span>
+              <button
+                type="button"
+                aria-label="Close Review tab"
+                className="icon-hover-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCloseReviewTab?.();
+                }}
+                style={{
+                  width: 18,
+                  height: 18,
+                  border: "none",
+                  background: "transparent",
+                  color: "#777777",
+                  cursor: "pointer",
+                  padding: 0,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
         </div>
 
         {/* VS Code-style Editor Mode Buttons (Canvas Preview / Raw Markdown / Split View) */}
-        {activeTopic && (
+        {activeTopic && !reviewActive && (
           <div
             style={{
               display: "flex",
@@ -3093,6 +3560,26 @@ ${body}
         )}
       </div>
 
+      {reviewActive && reviewSession && (
+        <ReviewChangesView
+          session={reviewSession}
+          proposals={proposals}
+          onAcceptProposal={onAcceptProposal}
+          onRejectProposal={onRejectProposal}
+          onOpenNote={(tid, sec) => onOpenReviewNote?.(tid, sec)}
+          onClose={() => onCloseReviewTab?.()}
+        />
+      )}
+
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: reviewActive && reviewSession ? "none" : "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+        }}
+      >
       {!activeTopic ? (
         <div
           style={{
@@ -4122,6 +4609,7 @@ ${body}
           </div>
         </>
       )}
+      </div>
 
       {ctxMenu && (
         <ContextMenu
@@ -4167,7 +4655,7 @@ ${body}
 
     </div>
   );
-};
+});
 
 const ToolBtn: React.FC<{
   title: string;

@@ -1341,3 +1341,182 @@ body,
 .folium-md-punct {
   color: #7b6885;
 }
+
+/* ── Folium AI Pending Block Highlight & Seamless Inline Canvas Diff ───────── */
+.folium-ai-pending-block {
+  background-color: rgba(155, 185, 85, 0.14);
+  box-shadow: inset 3px 0 0 rgba(156, 204, 44, 0.72);
+  border-radius: 0;
+  transition: background-color 140ms ease;
+}
+
+.folium-ai-diff-removed-block {
+  background-color: rgba(255, 0, 0, 0.16) !important;
+  box-shadow: inset 3px 0 0 rgba(235, 92, 102, 0.88) !important;
+  opacity: 0.78;
+  text-decoration: line-through rgba(235, 92, 102, 0.45);
+}
+
+.ProseMirror:has(.folium-ai-inline-review--empty-replace) > p.is-editor-empty:first-child {
+  display: none;
+}
+
+.ProseMirror:has(.folium-ai-inline-review) p.is-editor-empty:first-child::before {
+  display: none;
+  content: none;
+}
+
+.folium-ai-inline-review {
+  position: relative;
+  margin: 2px 0;
+  padding: 2px 0 4px 10px;
+  border: none;
+  background-color: rgba(155, 185, 85, 0.12);
+  box-shadow: inset 3px 0 0 rgba(156, 204, 44, 0.72);
+  border-radius: 0;
+  user-select: text;
+}
+
+.folium-ai-inline-pill {
+  position: sticky;
+  top: 6px;
+  float: right;
+  z-index: 6;
+  margin: 2px 4px 6px 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  background-color: #1c1a20;
+  border: 1px solid #352e3f;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.52);
+}
+
+.folium-ai-inline-stale {
+  color: #e8929a;
+  font-size: 10.5px;
+  padding: 0 4px;
+}
+
+.folium-ai-inline-btn {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  border: none;
+}
+
+.folium-ai-inline-accept {
+  background-color: #2f5b38;
+  color: #e6f7dc;
+}
+.folium-ai-inline-accept:hover:not(:disabled) {
+  background-color: #3a7045;
+}
+.folium-ai-inline-accept:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.folium-ai-inline-reject {
+  background-color: transparent;
+  color: #c2bdc9;
+}
+.folium-ai-inline-reject:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.folium-ai-inline-body {
+  padding: 0;
+}
+.folium-ai-inline-body > *:first-child {
+  margin-top: 0;
+}
+.folium-ai-inline-body > *:last-child {
+  margin-bottom: 0;
+}
+.folium-ai-inline-empty-del {
+  color: #e8929a;
+  font-size: 12px;
+  font-style: italic;
+  padding: 4px 0;
+}
+
+.folium-focus-ring:focus-visible {
+  outline: 2px solid #b48ead;
+  outline-offset: -2px;
+}
+
+@keyframes foliumAiPulse {
+  0%, 80%, 100% { opacity: 0.25; transform: scale(0.85); }
+  40% { opacity: 1; transform: scale(1); }
+}
+
+.folium-ai-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background-color: #b48ead;
+  animation: foliumAiPulse 1.2s infinite ease-in-out;
+}
+.folium-ai-dot:nth-child(2) { animation-delay: 0.16s; }
+.folium-ai-dot:nth-child(3) { animation-delay: 0.32s; }
+
+/* ── VS Code Copilot Chat-Inspired Composer & Thinking Rail ──────────────── */
+.folium-chat-input-box {
+  position: relative;
+  border-radius: 8px;
+  background-color: #1A1A1A;
+  border: 1px solid #2D2D2D;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.folium-chat-input-box--stacked {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.folium-chat-input-box:focus-within {
+  border-color: #B48EAD;
+  box-shadow: 0 0 0 1px rgba(180, 142, 173, 0.25);
+}
+
+@property --folium-border-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes foliumWorkingRotate {
+  to { --folium-border-angle: 360deg; }
+}
+
+.folium-chat-working-border {
+  position: relative;
+  border-color: rgba(180, 142, 173, 0.55);
+  box-shadow: 0 0 14px rgba(180, 142, 173, 0.14);
+}
+
+.folium-chat-textarea:focus,
+.folium-chat-textarea:focus-visible {
+  outline: none;
+}
+
+@keyframes foliumShimmerText {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+.folium-chat-shimmer {
+  background: linear-gradient(90deg, #98929f 0%, #98929f 32%, #ecd2ff 50%, #98929f 68%, #98929f 100%);
+  background-size: 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: foliumShimmerText 1.9s linear infinite;
+}

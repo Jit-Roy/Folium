@@ -23,6 +23,12 @@ try {
     looksLikeQaPaste,
   } = await vite.ssrLoadModule("/src/lib/markdown.ts");
   const { computeScrollAnchors, mapScrollPosition } = await vite.ssrLoadModule("/src/lib/scrollSync.ts");
+  const {
+    computeSha256HexSync,
+    planBlockEdit,
+    stripDangerousRawHtmlAndRemoteImages,
+  } = await vite.ssrLoadModule("/src/lib/aiBlockEdit.ts");
+  const { transitionAiTabState } = await vite.ssrLoadModule("/src/lib/aiStateMachine.ts");
 
   test("markdownHighlight: lossless 1:1 reconstruction & all 19 roles covered", () => {
     const sample = [
@@ -224,6 +230,161 @@ try {
     assert.ok(mappedCanvas > 200 && mappedCanvas < 300, `expected mid canvas ~250, got ${mappedCanvas}`);
     const backRaw = mapScrollPosition(mappedCanvas, anchors, "canvasToRaw", maxRaw, maxCanvas);
     assert.ok(Math.abs(backRaw - midRaw) < 1, `round-trip drift too high: ${backRaw} vs ${midRaw}`);
+  });
+
+  test("aiBlockEdit: maps targeted block ranges, rejects lossy/stale/duplicate edits, and sanitizes HTML/images", () => {
+    const doc = {
+      type: "doc",
+      content: [
+        { type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: "Physics Notes" }] },
+        { type: "paragraph", content: [{ type: "text", text: "Force equals mass times acceleration." }] },
+        {
+          type: "columnLayout",
+          attrs: { preset: "text-text" },
+          content: [
+            { type: "columnCell", attrs: { weight: 1.5, mode: "text" }, content: [{ type: "paragraph", content: [{ type: "text", text: "Left col" }] }] },
+            { type: "columnCell", attrs: { weight: 1, mode: "text" }, content: [{ type: "paragraph", content: [{ type: "text", text: "Right col" }] }] },
+          ],
+        },
+        {
+          type: "table",
+          content: [
+            {
+              type: "tableRow",
+              content: [
+                { type: "tableHeader", attrs: { colwidth: [240] }, content: [{ type: "paragraph", content: [{ type: "text", text: "Symbol" }] }] },
+                { type: "tableHeader", attrs: { colwidth: [180] }, content: [{ type: "paragraph", content: [{ type: "text", text: "Meaning" }] }] },
+              ],
+            },
+            {
+              type: "tableRow",
+              content: [
+                { type: "tableCell", attrs: { colwidth: [240] }, content: [{ type: "paragraph", content: [{ type: "text", text: "F" }] }] },
+                { type: "tableCell", attrs: { colwidth: [180] }, content: [{ type: "paragraph", content: [{ type: "text", text: "Force" }] }] },
+              ],
+            },
+          ],
+        },
+        {
+          type: "imageRow",
+          attrs: { fit: "contain" },
+          content: [
+            { type: "image", attrs: { src: "asset://img1.png", alt: "Diagram 1" } },
+            { type: "image", attrs: { src: "asset://img2.png", alt: "Diagram 2" } },
+          ],
+        },
+        { type: "paragraph", content: [{ type: "text", text: "Duplicate line." }] },
+        { type: "paragraph", content: [{ type: "text", text: "Duplicate line." }] },
+      ],
+    };
+
+    const { markdown } = tiptapJsonToMarkdownWithLineMap(doc);
+    const validHash = computeSha256HexSync(markdown);
+
+    // 1. Targeted edit on paragraph block #1 leaves columnLayout/table/imageRow untouched
+    const editOk = planBlockEdit({
+      topicId: 1,
+      docJson: doc,
+      section: "NOTES",
+      oldStr: "Force equals mass times acceleration.",
+      newStr: "Force ($F = ma$) equals mass times acceleration.",
+      baseHash: validHash,
+    });
+    assert.equal(editOk.ok, true);
+    if (editOk.ok) {
+      assert.equal(editOk.plan.startBlockIndex, 1);
+      assert.equal(editOk.plan.endBlockIndex, 1);
+      assert.equal(editOk.plan.blocksChanged, 1);
+    }
+
+    // 2. Stale base_hash rejected
+    const stale = planBlockEdit({
+      topicId: 1,
+      docJson: doc,
+      section: "NOTES",
+      oldStr: "Force equals mass times acceleration.",
+      newStr: "Updated",
+      baseHash: "0".repeat(64),
+    });
+    assert.equal(stale.ok, false);
+    if (!stale.ok) assert.equal(stale.error, "note changed, re-read");
+
+    // 3. Duplicate match rejected
+    const dup = planBlockEdit({
+      topicId: 1,
+      docJson: doc,
+      section: "NOTES",
+      oldStr: "Duplicate line.",
+      newStr: "Single line.",
+      baseHash: validHash,
+    });
+    assert.equal(dup.ok, false);
+    if (!dup.ok) assert.ok(dup.error.includes("multiple"));
+
+    // 4. Lossy node rejection: columnLayout, resized table (colwidth), and imageRow (fit=contain)
+    const hitCol = planBlockEdit({
+      topicId: 1,
+      docJson: doc,
+      section: "NOTES",
+      oldStr: "Left col",
+      newStr: "Modified col",
+      baseHash: validHash,
+    });
+    assert.equal(hitCol.ok, false);
+    if (!hitCol.ok) assert.ok(hitCol.error.includes("columnLayout"));
+
+    const hitTable = planBlockEdit({
+      topicId: 1,
+      docJson: doc,
+      section: "NOTES",
+      oldStr: "| F | Force |",
+      newStr: "| F | Net Force |",
+      baseHash: validHash,
+    });
+    assert.equal(hitTable.ok, false);
+    if (!hitTable.ok) assert.ok(hitTable.error.includes("colwidth"));
+
+    const hitImgRow = planBlockEdit({
+      topicId: 1,
+      docJson: doc,
+      section: "NOTES",
+      oldStr: "![Diagram 1](asset://img1.png)",
+      newStr: "![Diagram 1 edited](asset://img1.png)",
+      baseHash: validHash,
+    });
+    assert.equal(hitImgRow.ok, false);
+    if (!hitImgRow.ok) assert.ok(hitImgRow.error.includes("fit"));
+
+    // 5. Sanitization strips raw HTML and blocks remote images while keeping math comparison
+    const cleaned = stripDangerousRawHtmlAndRemoteImages(
+      'Compare $a < b$ <script>alert(1)</script> ![bad](https://evil.example/x.png) <img src="https://evil.example/y.png">',
+    );
+    assert.ok(!cleaned.includes("<script>"));
+    assert.ok(!cleaned.includes("<img"));
+    assert.ok(!cleaned.includes("https://evil.example/"));
+    assert.ok(cleaned.includes("$a < b$"));
+  });
+
+  test("aiStateMachine: transitions not_installed -> downloading -> needs_sign_in -> ready cleanly", () => {
+    let s = "not_installed";
+    s = transitionAiTabState(s, { type: "START_DOWNLOAD" });
+    assert.equal(s, "downloading");
+    s = transitionAiTabState(s, { type: "DOWNLOAD_CANCELLED" });
+    assert.equal(s, "not_installed");
+
+    s = transitionAiTabState(s, { type: "START_DOWNLOAD" });
+    s = transitionAiTabState(s, { type: "DOWNLOAD_SUCCEEDED", authenticated: false });
+    assert.equal(s, "needs_sign_in");
+    s = transitionAiTabState(s, { type: "AUTH_SUCCEEDED" });
+    assert.equal(s, "ready");
+    s = transitionAiTabState(s, { type: "SIGNED_OUT" });
+    assert.equal(s, "needs_sign_in");
+    s = transitionAiTabState(s, { type: "FAILED", error: "network", hasBinary: true });
+    assert.equal(s, "error");
+    s = transitionAiTabState(s, { type: "RETRY", hasBinary: true, authenticated: true });
+    assert.equal(s, "ready");
+    s = transitionAiTabState(s, { type: "REMOVED" });
+    assert.equal(s, "not_installed");
   });
 
   let passed = 0;

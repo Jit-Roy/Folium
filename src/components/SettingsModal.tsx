@@ -1,23 +1,145 @@
 import React, { useState } from "react";
-import { Check, Copy, Database, Info, Keyboard, Palette, X } from "lucide-react";
+import {
+  Check,
+  Copy,
+  Database,
+  Download,
+  Info,
+  Keyboard,
+  LogIn,
+  LogOut,
+  Palette,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
+import { api } from "../api";
+import type { AiStatusSnapshot } from "../lib/aiStateMachine";
+import { ConsentAiDialog } from "./ConsentAiDialog";
 
-type SettingsSection = "appearance" | "shortcuts" | "storage" | "about";
+type SettingsSection = "appearance" | "ai" | "shortcuts" | "storage" | "about";
 
 interface SettingsModalProps {
   dbPath: string;
+  aiStatus: AiStatusSnapshot;
+  aiInitializing?: boolean;
+  onAiStatusChange: (next: AiStatusSnapshot) => void;
   onClose: () => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ dbPath, onClose }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  dbPath,
+  aiStatus,
+  aiInitializing = false,
+  onAiStatusChange,
+  onClose,
+}) => {
   const [section, setSection] = useState<SettingsSection>("appearance");
   const [copiedPath, setCopiedPath] = useState(false);
+  const [consentOpen, setConsentOpen] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiMessage, setAiMessage] = useState<string | null>(null);
 
   const navItems: { key: SettingsSection; label: string; icon: React.ReactNode }[] = [
     { key: "appearance", label: "Appearance", icon: <Palette size={14} /> },
+    { key: "ai", label: "AI", icon: <Sparkles size={14} /> },
     { key: "shortcuts", label: "Shortcuts & Editor", icon: <Keyboard size={14} /> },
     { key: "storage", label: "Data & Storage", icon: <Database size={14} /> },
     { key: "about", label: "About Folium", icon: <Info size={14} /> },
   ];
+
+  const handleAiCheckUpdate = async () => {
+    setAiBusy(true);
+    setAiMessage(null);
+    try {
+      const res = await api.aiCheckForUpdate();
+      const fresh = await api.aiGetStatus();
+      onAiStatusChange(fresh);
+      setAiMessage(
+        res.updateAvailable
+          ? `Update available: v${res.latestVersion}`
+          : `Up to date (v${res.latestVersion})`,
+      );
+    } catch (err) {
+      setAiMessage(String(err));
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleAiUpdateOrInstall = async (usePath: boolean) => {
+    setAiBusy(true);
+    setAiMessage(null);
+    setConsentOpen(false);
+    try {
+      const next = await api.aiInstallAgy(true, usePath);
+      onAiStatusChange(next);
+      setAiMessage(
+        next.binarySource === "path"
+          ? "Connected to existing agy CLI on PATH."
+          : `Installed Antigravity CLI v${next.installedVersion ?? "latest"}.`,
+      );
+    } catch (err) {
+      setAiMessage(String(err));
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleAiSignIn = async () => {
+    setAiBusy(true);
+    setAiMessage(null);
+    try {
+      const next = await api.aiAuthenticate("oauth-personal");
+      onAiStatusChange(next);
+    } catch (err) {
+      setAiMessage(String(err));
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleAiSignOut = async () => {
+    setAiBusy(true);
+    setAiMessage(null);
+    try {
+      const next = await api.aiSignOut();
+      onAiStatusChange(next);
+      setAiMessage("Signed out of Google Antigravity.");
+    } catch (err) {
+      setAiMessage(String(err));
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleAiRemove = async () => {
+    setAiBusy(true);
+    setAiMessage(null);
+    try {
+      const next = await api.aiRemoveInstallation();
+      onAiStatusChange(next);
+      setAiMessage("Removed Folium Antigravity CLI setup.");
+    } catch (err) {
+      setAiMessage(String(err));
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const aiStateLabel =
+    aiInitializing && aiStatus.installState === "not_installed"
+      ? "Connecting..."
+      : aiStatus.installState === "ready"
+        ? "Ready"
+        : aiStatus.installState === "downloading"
+          ? "Downloading..."
+          : aiStatus.installState === "needs_sign_in"
+            ? "Needs Sign-In"
+            : aiStatus.installState === "error"
+              ? "Error"
+              : "Not Installed";
 
   const handleCopyPath = async () => {
     if (!dbPath) return;
@@ -174,6 +296,151 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ dbPath, onClose })
               </div>
             )}
 
+            {section === "ai" && (
+              <div>
+                <h2 style={pageTitleStyle}>Folium AI (Google Antigravity)</h2>
+                <p style={pageDescStyle}>
+                  Powered by Google&apos;s official Antigravity CLI (<code>agy acp</code>). You sign in with your own Google account and use your own Antigravity quota.
+                </p>
+
+                <div style={settingRowStyle}>
+                  <div>
+                    <div style={rowLabelStyle}>Status</div>
+                    <div style={rowSubStyle}>
+                      {aiStatus.tierName ? `Plan: ${aiStatus.tierName}` : "Antigravity CLI integration"}
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      ...pillValueStyle,
+                      color:
+                        aiStatus.installState === "ready"
+                          ? "#a3be8c"
+                          : aiStatus.installState === "error"
+                            ? "#e8929a"
+                            : "#B48EAD",
+                    }}
+                  >
+                    {aiStateLabel}
+                  </div>
+                </div>
+
+                {aiStatus.binaryPath && (
+                  <div style={settingRowStyle}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={rowLabelStyle}>
+                        {aiStatus.binarySource === "path" ? "System PATH Binary" : "Managed Binary"}
+                        {aiStatus.installedVersion ? ` (v${aiStatus.installedVersion})` : ""}
+                      </div>
+                      <div
+                        style={{
+                          ...rowSubStyle,
+                          fontFamily: "Consolas, monospace",
+                          wordBreak: "break-all",
+                        }}
+                      >
+                        {aiStatus.binaryPath}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {aiMessage && (
+                  <div
+                    style={{
+                      marginBottom: 12,
+                      padding: "8px 12px",
+                      borderRadius: 6,
+                      backgroundColor: "#1A1A1A",
+                      border: "1px solid #352743",
+                      color: "#D8C2DE",
+                      fontSize: 12,
+                    }}
+                  >
+                    {aiMessage}
+                  </div>
+                )}
+
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 14 }}>
+                  {aiInitializing && aiStatus.installState === "not_installed" ? (
+                    <span style={{ fontSize: 12, color: "#8E8E93" }}>
+                      Checking installed Antigravity CLI...
+                    </span>
+                  ) : aiStatus.installState === "not_installed" || !aiStatus.binaryPath ? (
+                    <button
+                      type="button"
+                      disabled={aiBusy}
+                      onClick={() => setConsentOpen(true)}
+                      style={aiPrimaryBtnStyle}
+                    >
+                      <Download size={13} />
+                      Enable AI
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={aiBusy}
+                        onClick={handleAiCheckUpdate}
+                        style={aiSecondaryBtnStyle}
+                      >
+                        <RefreshCw size={13} />
+                        Check for update
+                      </button>
+
+                      {aiStatus.updateAvailable && (
+                        <button
+                          type="button"
+                          disabled={aiBusy}
+                          onClick={() => void handleAiUpdateOrInstall(false)}
+                          style={aiPrimaryBtnStyle}
+                        >
+                          <Download size={13} />
+                          Update to v{aiStatus.latestVersion}
+                        </button>
+                      )}
+
+                      {aiStatus.authenticated ? (
+                        <button
+                          type="button"
+                          disabled={aiBusy}
+                          onClick={handleAiSignOut}
+                          style={aiSecondaryBtnStyle}
+                        >
+                          <LogOut size={13} />
+                          Sign out
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={aiBusy}
+                          onClick={handleAiSignIn}
+                          style={aiPrimaryBtnStyle}
+                        >
+                          <LogIn size={13} />
+                          Sign in with Google
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={aiBusy}
+                        onClick={handleAiRemove}
+                        style={{
+                          ...aiSecondaryBtnStyle,
+                          borderColor: "rgba(191,97,106,0.45)",
+                          color: "#e8929a",
+                        }}
+                      >
+                        <Trash2 size={13} />
+                        Remove AI
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
             {section === "shortcuts" && (
               <div>
                 <h2 style={pageTitleStyle}>Shortcuts & Editor</h2>
@@ -186,6 +453,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ dbPath, onClose })
                 <div style={{ display: "flex", flexDirection: "column", gap: 2, marginTop: 12 }}>
                   {[
                     ["Global Note Search", "Ctrl + Shift + F"],
+                    ["Open Antigravity AI", "Ctrl + Shift + A"],
                     ["Find & Replace in Current Page", "Ctrl + F"],
                     ["Toggle Left Sidebar", "Ctrl + B"],
                     ["Save Note Immediately", "Ctrl + S"],
@@ -275,6 +543,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ dbPath, onClose })
           </div>
         </div>
       </div>
+
+      <ConsentAiDialog
+        open={consentOpen}
+        pathAvailable={aiStatus.pathAvailable}
+        busy={aiBusy}
+        onClose={() => setConsentOpen(false)}
+        onConfirmDownload={() => void handleAiUpdateOrInstall(false)}
+        onUsePathBinary={() => void handleAiUpdateOrInstall(true)}
+      />
     </div>
   );
 };
@@ -343,4 +620,34 @@ const kbdStyle: React.CSSProperties = {
   fontFamily: "Consolas, monospace",
   fontSize: 11,
   color: "#B48EAD",
+};
+
+const aiPrimaryBtnStyle: React.CSSProperties = {
+  height: 32,
+  padding: "0 13px",
+  borderRadius: 6,
+  border: "1px solid #B48EAD",
+  backgroundColor: "#2D2036",
+  color: "#FFFFFF",
+  fontSize: 12,
+  fontWeight: 600,
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 6,
+  cursor: "pointer",
+};
+
+const aiSecondaryBtnStyle: React.CSSProperties = {
+  height: 32,
+  padding: "0 13px",
+  borderRadius: 6,
+  border: "1px solid #333333",
+  backgroundColor: "#1E1E1E",
+  color: "#E0E0E0",
+  fontSize: 12,
+  fontWeight: 500,
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 6,
+  cursor: "pointer",
 };

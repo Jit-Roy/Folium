@@ -14,7 +14,16 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import type { AiStatusSnapshot } from "../lib/aiStateMachine";
 import { renderKatexToHtml } from "../lib/katexExtension";
+import type { TopicNode } from "../types";
+import {
+  AntigravityPanel,
+  type ReviewChangesSession,
+  type ScopedModuleContext,
+  type StagedProposal,
+  type TurnChangedNote,
+} from "./AntigravityPanel";
 
 export interface OutlinePart {
   type: "text" | "math";
@@ -35,12 +44,14 @@ interface BrowserTab {
   url: string | null;
 }
 
+export type RightPanelTab = "REFERENCE" | "OUTLINE" | "ANTIGRAVITY";
+
 interface KnowledgePanelProps {
   visible: boolean;
   suspendWebview?: boolean;
   maximized: boolean;
-  activeTab: "REFERENCE" | "OUTLINE";
-  onChangeTab: (tab: "REFERENCE" | "OUTLINE") => void;
+  activeTab: RightPanelTab;
+  onChangeTab: (tab: RightPanelTab) => void;
   onToggleMaximize: () => void;
   outlineItems: OutlineEntry[];
   onJumpToPos: (pos: number) => void;
@@ -48,6 +59,32 @@ interface KnowledgePanelProps {
   initialRefTabsJson?: string;
   initialRefActiveTabId?: string;
   onPersistState?: (patch: Record<string, string>) => void;
+  aiStatus: AiStatusSnapshot;
+  aiInitializing?: boolean;
+  onAiStatusChange: (next: AiStatusSnapshot) => void;
+  activeTopic: TopicNode | null;
+  activeSection: string;
+  activeIsLocked: boolean;
+  lockedIds: number[];
+  scopedModule: ScopedModuleContext | null;
+  onChangeScopedModule: (id: number | null) => void;
+  onOpenTopic: (id: number) => void;
+  onSelectProposalTarget?: (topicId: number, section: string) => void;
+  liveDocHashes: Record<string, string>;
+  proposals: StagedProposal[];
+  turnChangedNotes?: TurnChangedNote[];
+  onAcceptProposal: (id: string) => void;
+  onRejectProposal: (id: string) => void;
+  onAcceptAllProposals: () => void;
+  onRejectAllProposals: () => void;
+  onUndoTurn?: (userMessageIds: string[]) => void;
+  onActiveTurnChange?: (turn: { userMessageId: string; assistantMessageId: string } | null) => void;
+  onClearChatProposals: () => void;
+  onReplaceProposals?: (next: StagedProposal[]) => void;
+  onReplaceTurnChangedNotes?: (next: TurnChangedNote[]) => void;
+  onOpenReviewChanges?: (session: Omit<ReviewChangesSession, "triggerScroll">) => void;
+  onCloseReviewChanges?: () => void;
+  aiInputRef?: React.RefObject<HTMLTextAreaElement>;
 }
 
 const QUICK_SITES: ReadonlyArray<{ label: string; url: string }> = [
@@ -202,6 +239,32 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
   initialRefTabsJson = "",
   initialRefActiveTabId = "",
   onPersistState,
+  aiStatus,
+  aiInitializing,
+  onAiStatusChange,
+  activeTopic,
+  activeSection,
+  activeIsLocked,
+  lockedIds,
+  scopedModule,
+  onChangeScopedModule,
+  onOpenTopic,
+  onSelectProposalTarget,
+  liveDocHashes,
+  proposals,
+  turnChangedNotes,
+  onAcceptProposal,
+  onRejectProposal,
+  onAcceptAllProposals,
+  onRejectAllProposals,
+  onUndoTurn,
+  onActiveTurnChange,
+  onClearChatProposals,
+  onReplaceProposals,
+  onReplaceTurnChangedNotes,
+  onOpenReviewChanges,
+  onCloseReviewChanges,
+  aiInputRef,
 }) => {
   const initialTabs = useMemo(
     () => parseInitialTabs(initialRefTabsJson, initialRefUrl),
@@ -520,8 +583,10 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
         overflow: "hidden",
       }}
     >
-      {/* Panel Header (REFERENCE / OUTLINE + Maximize) */}
+      {/* Panel Header (REFERENCE / OUTLINE / Antigravity + Maximize) */}
       <div
+        role="tablist"
+        aria-label="Right panel views"
         style={{
           width: "100%",
           height: 38,
@@ -533,12 +598,33 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
           flexShrink: 0,
         }}
       >
-        {(["REFERENCE", "OUTLINE"] as const).map((tab) => {
-          const active = activeTab === tab;
+        {(
+          [
+            { key: "REFERENCE", label: "REFERENCE" },
+            { key: "OUTLINE", label: "OUTLINE" },
+            { key: "ANTIGRAVITY", label: "Antigravity" },
+          ] as const
+        ).map((tab, idx, allTabs) => {
+          const active = activeTab === tab.key;
           return (
             <button
-              key={tab}
-              onClick={() => onChangeTab(tab)}
+              key={tab.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              aria-controls={`folium-right-panel-${tab.key.toLowerCase()}`}
+              tabIndex={0}
+              className="folium-focus-ring"
+              onClick={() => onChangeTab(tab.key)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowRight") {
+                  e.preventDefault();
+                  onChangeTab(allTabs[(idx + 1) % allTabs.length].key);
+                } else if (e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  onChangeTab(allTabs[(idx - 1 + allTabs.length) % allTabs.length].key);
+                }
+              }}
               style={{
                 height: 38,
                 padding: "0 14px",
@@ -549,17 +635,20 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
                 fontSize: 10,
                 fontWeight: 700,
                 letterSpacing: 1,
+                textTransform: "uppercase",
                 cursor: "pointer",
                 whiteSpace: "nowrap",
               }}
             >
-              {tab}
+              {tab.label}
             </button>
           );
         })}
         <div style={{ flex: 1, minWidth: 8 }} />
         <button
-          className="icon-hover-btn"
+          type="button"
+          className="icon-hover-btn folium-focus-ring"
+          aria-label={maximized ? "Restore panel" : "Maximize panel"}
           title={maximized ? "Restore panel" : "Maximize panel"}
           onClick={onToggleMaximize}
           style={hdrBtn}
@@ -896,6 +985,8 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
 
       {/* Page 1: Outline (kept mounted so KaTeX DOM isn't rebuilt on tab switch) */}
       <div
+        id="folium-right-panel-outline"
+        role="tabpanel"
         style={{
           flex: 1,
           overflowY: "auto",
@@ -917,6 +1008,48 @@ export const KnowledgePanel: React.FC<KnowledgePanelProps> = React.memo(({
             </div>
           </>
         )}
+      </div>
+
+      {/* Page 2: Antigravity AI (kept mounted so streaming & chat history survive tab/note switches) */}
+      <div
+        id="folium-right-panel-antigravity"
+        role="tabpanel"
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: activeTab === "ANTIGRAVITY" ? "flex" : "none",
+          flexDirection: "column",
+        }}
+      >
+        <AntigravityPanel
+          visible={activeTab === "ANTIGRAVITY"}
+          aiStatus={aiStatus}
+          aiInitializing={aiInitializing}
+          onAiStatusChange={onAiStatusChange}
+          activeTopic={activeTopic}
+          activeSection={activeSection}
+          activeIsLocked={activeIsLocked}
+          lockedIds={lockedIds}
+          scopedModule={scopedModule}
+          onChangeScopedModule={onChangeScopedModule}
+          onOpenTopic={onOpenTopic}
+          onSelectProposalTarget={onSelectProposalTarget}
+          liveDocHashes={liveDocHashes}
+          proposals={proposals}
+          turnChangedNotes={turnChangedNotes}
+          onAcceptProposal={onAcceptProposal}
+          onRejectProposal={onRejectProposal}
+          onAcceptAllProposals={onAcceptAllProposals}
+          onRejectAllProposals={onRejectAllProposals}
+          onUndoTurn={onUndoTurn}
+          onActiveTurnChange={onActiveTurnChange}
+          onClearChatProposals={onClearChatProposals}
+          onReplaceProposals={onReplaceProposals}
+          onReplaceTurnChangedNotes={onReplaceTurnChangedNotes}
+          onOpenReviewChanges={onOpenReviewChanges}
+          onCloseReviewChanges={onCloseReviewChanges}
+          inputRefExternal={aiInputRef}
+        />
       </div>
     </div>
   );

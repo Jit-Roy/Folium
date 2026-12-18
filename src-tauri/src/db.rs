@@ -213,6 +213,21 @@ pub fn init_connection(db_path: &PathBuf) -> rusqlite::Result<Connection> {
             value TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS ai_chats (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            scope_module_id INTEGER,
+            scope_label TEXT,
+            acp_session_id TEXT,
+            messages_json TEXT NOT NULL,
+            proposals_json TEXT NOT NULL DEFAULT '[]',
+            message_count INTEGER NOT NULL DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_ai_chats_updated ON ai_chats (updated_at DESC);
+
         CREATE INDEX IF NOT EXISTS ix_topic_hierarchy_child_id ON topic_hierarchy (child_id);
         CREATE INDEX IF NOT EXISTS ix_topic_tags_tag_id ON topic_tags (tag_id);
         CREATE INDEX IF NOT EXISTS ix_topics_deleted_order ON topics (is_deleted, order_index);

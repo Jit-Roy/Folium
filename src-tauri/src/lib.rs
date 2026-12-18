@@ -1,9 +1,11 @@
 #[cfg(target_os = "windows")]
 mod caption;
+pub mod ai;
 mod commands;
 mod db;
 mod vault;
 
+use ai::AiManagerState;
 use db::{
     checkpoint_wal, init_connection, load_window_bounds, resolve_appdata_paths,
     save_window_bounds, DbState, WindowBoundsState, WindowTrackState,
@@ -81,6 +83,7 @@ pub fn run() {
             let _ = vault::migrate_legacy_and_recover_vaults(&conn, &vault_dir, &uploads_dir);
             let saved_bounds = load_window_bounds(&conn);
 
+            app.manage(AiManagerState::new(appdata_dir));
             app.manage(DbState {
                 conn: Mutex::new(conn),
                 db_path,
@@ -202,6 +205,9 @@ pub fn run() {
                         std::thread::spawn(move || {
                             std::thread::sleep(std::time::Duration::from_millis(900));
                             if let Some(win) = app_handle.get_webview_window("main") {
+                                if let Some(ai_state) = app_handle.try_state::<AiManagerState>() {
+                                    ai_state.shutdown_blocking();
+                                }
                                 if let Some(db_state) = app_handle.try_state::<DbState>() {
                                     commands::flush_dirty_vault_state(&db_state);
                                     if let Ok(conn) = db_state.conn.lock() {
@@ -264,7 +270,34 @@ pub fn run() {
             commands::ref_browser_reload,
             commands::ref_browser_open_external,
             commands::ref_browser_set_interactive,
+            ai::ai_get_status,
+            ai::ai_install_agy,
+            ai::ai_cancel_download,
+            ai::ai_check_for_update,
+            ai::ai_authenticate,
+            ai::ai_cancel_auth,
+            ai::ai_new_chat,
+            ai::ai_send_prompt,
+            ai::ai_cancel_prompt,
+            ai::ai_sign_out,
+            ai::ai_remove_installation,
+            ai::ai_resolve_mcp_tool_call,
+            ai::ai_open_terms_url,
+            ai::ai_open_external_url,
+            ai::ai_set_model,
+            ai::ai_set_config_option,
+            ai::ai_list_chats,
+            ai::ai_get_chat,
+            ai::ai_save_chat,
+            ai::ai_delete_chat,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Folium");
+        .build(tauri::generate_context!())
+        .expect("error while building Folium")
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
+                if let Some(ai_state) = app_handle.try_state::<AiManagerState>() {
+                    ai_state.shutdown_blocking();
+                }
+            }
+        });
 }

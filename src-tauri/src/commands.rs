@@ -1140,6 +1140,9 @@ pub fn get_vault_path(state: State<'_, DbState>) -> String {
 
 #[tauri::command]
 pub fn confirm_app_close(app: AppHandle, state: State<'_, DbState>) -> Result<(), String> {
+    if let Some(ai_state) = app.try_state::<crate::ai::AiManagerState>() {
+        ai_state.shutdown_blocking();
+    }
     flush_dirty_vault_state(&state);
     if let Ok(conn) = state.conn.lock() {
         crate::db::checkpoint_wal(&conn);

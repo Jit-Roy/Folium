@@ -525,13 +525,17 @@ public class E2eCaptionLagCheck {
     var trace = new System.Text.StringBuilder();
     foreach (int d in new int[] { 60, 120, 180, 240, 300, 240, 180, 120, 60 }) {
       SetCursorPos(grabX + d, br0.Y);
-      Thread.Sleep(20);
+      Thread.Sleep(24);
       RECT cr;
       GetClientRect(main, out cr);
       POINT tl = new POINT { X = 0, Y = 0 };
       ClientToScreen(main, ref tl);
       int cOff, eOff;
       MeasureOffsets(tl.X, tl.Y, cr.Right, out cOff, out eOff);
+      if (cOff < 0 || eOff < 0) {
+        Thread.Sleep(16);
+        MeasureOffsets(tl.X, tl.Y, cr.Right, out cOff, out eOff);
+      }
       int cLag = Math.Abs(cOff - baseCloseOff);
       int relDrift = (eOff < 0 || cOff < 0) ? 999 : Math.Abs((eOff - cOff) - baseSep);
       if (cLag > maxCloseLag) maxCloseLag = cLag;
@@ -622,6 +626,797 @@ public class E2eCaptionLagCheck {
       tabScrollCheck.overflowX === "auto" &&
       tabScrollCheck.overflowY === "hidden",
     JSON.stringify(tabScrollCheck),
+  );
+
+  // 11. Antigravity tab placement/styling, Ctrl+Shift+A shortcut, consent dialog, state persistence, maximize, & Settings > AI
+  // First select a non-locked note ("Optics") and switch to Split View so the live ProseMirror editor + Raw Markdown textarea are both visible
+  const opticsRowForAi = await findExplorerRowPt("Optics", "note");
+  if (opticsRowForAi) {
+    await clickAt(opticsRowForAi.x, opticsRowForAi.y);
+    await sleep(300);
+  }
+  await evalJs(`(() => {
+    const btn = document.querySelector("button[title*='Split Screen']");
+    btn?.click();
+    return Boolean(btn);
+  })()`);
+  await sleep(350);
+
+  // Trigger Ctrl+Shift+A to open right panel on Antigravity tab
+  await pressKey("A", "KeyA", 65, 10);
+  await sleep(350);
+
+  const tabBarCheck = JSON.parse(
+    await evalJs(`(() => {
+      const tablist = document.querySelector("[role='tablist'][aria-label='Right panel views']");
+      if (!tablist) return JSON.stringify({ found: false });
+      const tabs = Array.from(tablist.querySelectorAll("[role='tab']"));
+      const agTab = tabs.find(t => (t.textContent || "").trim().toLowerCase() === "antigravity");
+      const outTab = tabs.find(t => (t.textContent || "").trim().toLowerCase() === "outline");
+      const panel = document.getElementById("folium-right-panel-antigravity");
+      return JSON.stringify({
+        found: true,
+        labels: tabs.map(t => (t.textContent || "").trim()),
+        agAfterOutline: tabs.indexOf(agTab) === tabs.indexOf(outTab) + 1 && tabs.indexOf(outTab) >= 0,
+        agSelected: agTab?.getAttribute("aria-selected") === "true",
+        agUppercase: agTab ? getComputedStyle(agTab).textTransform === "uppercase" : false,
+        sameHeight: Boolean(agTab && outTab && agTab.getBoundingClientRect().height === outTab.getBoundingClientRect().height),
+        panelVisible: panel ? getComputedStyle(panel).display === "flex" : false,
+      });
+    })()`),
+  );
+
+  // Check initial state: if Enable AI is present (not_installed in isolated profile), test Consent Dialog open & Cancel (never start live download or sign-out!)
+  let consentDialogCheck = { tested: false, ok: false };
+  const hasEnableBtn = await evalJs(`Boolean(Array.from(document.querySelectorAll("#folium-right-panel-antigravity button")).find(b => b.textContent?.includes("Enable AI")))`);
+  if (hasEnableBtn) {
+    await evalJs(`Array.from(document.querySelectorAll("#folium-right-panel-antigravity button")).find(b => b.textContent?.includes("Enable AI"))?.click()`);
+    await sleep(250);
+    consentDialogCheck = JSON.parse(
+      await evalJs(`(() => {
+        const dlg = document.querySelector("[role='dialog'][aria-modal='true']");
+        const txt = dlg?.textContent || "";
+        const hasTerms = txt.includes("https://antigravity.google/terms") || txt.includes("antigravity.google/terms");
+        const cancelBtn = Array.from(dlg?.querySelectorAll("button") || []).find(b => b.textContent?.trim() === "Cancel");
+        const ok = Boolean(dlg && hasTerms && cancelBtn);
+        cancelBtn?.click();
+        return JSON.stringify({ tested: true, ok, hasTerms });
+      })()`),
+    );
+    await sleep(200);
+  } else {
+    // If agy happened to be on PATH, verify Needs sign-in or Ready state renders cleanly without an empty panel
+    const panelState = JSON.parse(
+      await evalJs(`(() => {
+        const p = document.getElementById("folium-right-panel-antigravity");
+        return JSON.stringify({ len: (p?.textContent || "").trim().length, hasBtn: (p?.querySelectorAll("button").length || 0) > 0 });
+      })()`),
+    );
+    consentDialogCheck = { tested: false, ok: panelState.len > 10 && panelState.hasBtn, panelState };
+  }
+
+  // Test tab switching preserves Antigravity panel mount, and Maximize / Restore works on Antigravity tab
+  const panelSwitchAndMax = JSON.parse(
+    await evalJs(`(async () => {
+      const outlineTab = Array.from(document.querySelectorAll("[role='tablist'] [role='tab']")).find(t => (t.textContent || "").trim().toLowerCase() === "outline");
+      const agTab = Array.from(document.querySelectorAll("[role='tablist'] [role='tab']")).find(t => (t.textContent || "").trim().toLowerCase() === "antigravity");
+      outlineTab?.click();
+      await new Promise(r => setTimeout(r, 120));
+      const stillMounted = Boolean(document.getElementById("folium-right-panel-antigravity"));
+      agTab?.click();
+      await new Promise(r => setTimeout(r, 120));
+      const maxBtn = document.querySelector("button[aria-label='Maximize panel']");
+      maxBtn?.click();
+      await new Promise(r => setTimeout(r, 180));
+      const maxWidth = document.getElementById("folium-right-panel-antigravity")?.getBoundingClientRect().width || 0;
+      const restoreBtn = document.querySelector("button[aria-label='Restore panel']");
+      restoreBtn?.click();
+      await new Promise(r => setTimeout(r, 150));
+      const restoredWidth = document.getElementById("folium-right-panel-antigravity")?.getBoundingClientRect().width || 0;
+      return JSON.stringify({ stillMounted, maxWidth, restoredWidth });
+    })()`),
+  );
+
+  // Open Folium Settings -> AI section and verify controls render without mutating auth
+  await evalJs(`document.querySelector("button[title='Folium Settings']")?.click()`);
+  await sleep(250);
+  const settingsAiCheck = JSON.parse(
+    await evalJs(`(async () => {
+      const aiNav = Array.from(document.querySelectorAll("button")).find(b => b.textContent?.trim() === "AI" && b.getBoundingClientRect().width > 80);
+      if (!aiNav) return JSON.stringify({ found: false });
+      aiNav.click();
+      await new Promise(r => setTimeout(r, 150));
+      const body = document.body.textContent || "";
+      const bodyLower = body.toLowerCase();
+      const hasTermsOrStatus =
+        body.includes("Folium AI (Google Antigravity)") &&
+        (bodyLower.includes("not installed") ||
+          bodyLower.includes("needs sign-in") ||
+          bodyLower.includes("ready") ||
+          bodyLower.includes("enable ai"));
+      document.querySelector("button[title='Close Settings']")?.click();
+      return JSON.stringify({ found: true, hasTermsOrStatus });
+    })()`),
+  );
+  await sleep(200);
+
+  record(
+    "11. Antigravity tab placement, Ctrl+Shift+A, Consent dialog, Maximize/Restore, & Settings > AI",
+    tabBarCheck.found &&
+      tabBarCheck.agAfterOutline &&
+      tabBarCheck.agSelected &&
+      tabBarCheck.agUppercase &&
+      tabBarCheck.sameHeight &&
+      tabBarCheck.panelVisible &&
+      consentDialogCheck.ok &&
+      panelSwitchAndMax.stillMounted &&
+      panelSwitchAndMax.maxWidth >= 900 &&
+      panelSwitchAndMax.restoredWidth > 200 &&
+      panelSwitchAndMax.restoredWidth < panelSwitchAndMax.maxWidth &&
+      settingsAiCheck.found &&
+      settingsAiCheck.hasTermsOrStatus,
+    JSON.stringify({ tabBarCheck, consentDialogCheck, panelSwitchAndMax, settingsAiCheck }),
+  );
+
+  // 12. Live surgical block edit staging, highlight decoration, Accept -> Ctrl+Z undo, & stale hash detection
+  const noteTargetMd = [
+    "# Live AI Check",
+    "",
+    "Original paragraph zero.",
+    "",
+    "Target paragraph to revise cleanly.",
+    "",
+    "Trailing untouched paragraph.",
+  ].join("\n") + "\n";
+  await evalJs(`(() => {
+    const ta = document.querySelector("textarea[aria-label='Raw Markdown Editor']");
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+    setter.call(ta, ${JSON.stringify(noteTargetMd)});
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await sleep(600);
+
+  // Split Assertion 12 around real CDP Ctrl+Z so ProseMirror Undo is tested authentically
+  const stageAndAcceptRes = JSON.parse(
+    await evalJs(`(async () => {
+      const tree = await window.__TAURI_INTERNALS__.invoke("list_topics_tree");
+      const optics = (tree.topics || []).find(t => t.name === "Optics" && !t.is_module);
+      const ta = document.querySelector("textarea[aria-label='Raw Markdown Editor']");
+      const md = ta ? ta.value : "";
+      const hashBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(md));
+      const baseHash = Array.from(new Uint8Array(hashBuf)).map(b => b.toString(16).padStart(2, "0")).join("");
+
+      await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+        event: "ai://status-changed",
+        payload: {
+          providerId: "antigravity",
+          providerName: "Google Antigravity",
+          installState: "ready",
+          binarySource: "managed",
+          binaryPath: "agy",
+          pathAvailable: null,
+          installedVersion: "1.6.0",
+          latestVersion: "1.6.0",
+          updateAvailable: false,
+          authenticated: true,
+          working: false,
+          authenticating: false,
+          tierName: "Google AI Pro · Trial",
+          tierId: "g1-pro-tier",
+          tierUpgradeUri: "https://antigravity.google/g1-upgrade",
+          modelName: "Gemini 4 Hydrogen",
+          currentModelId: "gemini-4-hydrogen-high",
+          currentBaseModelId: "gemini-4-hydrogen",
+          availableModels: [
+            { modelId: "gemini-4-hydrogen-high", name: "Gemini 4 Hydrogen (High)" },
+            { modelId: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)" },
+          ],
+          baseModels: [
+            { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+          ],
+          thoughtLevel: "high",
+          thoughtLevelOptions: [],
+          sessionId: null,
+          error: null,
+          termsUrl: "https://antigravity.google/terms",
+          consentAccepted: true,
+        },
+      });
+      await new Promise(r => setTimeout(r, 150));
+
+      const agPanelInitial = document.getElementById("folium-right-panel-antigravity")?.textContent || "";
+      const hasReadyChatChrome =
+        agPanelInitial.includes("New chat") &&
+        agPanelInitial.includes("Summarize this note") &&
+        agPanelInitial.includes("Optics") &&
+        Boolean(document.querySelector("textarea[aria-label='Antigravity prompt input']"));
+
+      await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+        event: "ai://mcp-tool-call",
+        payload: {
+          requestId: "e2e-stage-1",
+          toolName: "edit_note",
+          arguments: {
+            id: optics.id,
+            old_str: "Target paragraph to revise cleanly.",
+            new_str: "Revised paragraph by Antigravity AI.",
+            base_hash: baseHash,
+            summary: "E2E block edit test",
+          },
+        },
+      });
+      await new Promise(r => setTimeout(r, 300));
+
+      const pm = document.querySelector(".ProseMirror");
+      const pendingHighlights = pm?.querySelectorAll(".folium-ai-pending-block").length || 0;
+      const inlineReviewEl = pm?.querySelector(".folium-ai-inline-review");
+      const inlineStyle = inlineReviewEl ? getComputedStyle(inlineReviewEl) : null;
+      const inlineReviewOk = Boolean(
+        inlineReviewEl &&
+          pm?.querySelector("[data-ai-inline-accept]") &&
+          pm?.querySelector("[data-ai-inline-reject]") &&
+          inlineStyle &&
+          inlineStyle.borderTopStyle === "none",
+      );
+      const beforeAcceptText = pm?.textContent || "";
+      const acceptBtn = Array.from(document.querySelectorAll("#folium-right-panel-antigravity button"))
+        .find(b => b.textContent?.trim() === "Accept");
+      const hasProposalCard = Boolean(acceptBtn);
+
+      // Accept directly via inline Canvas button (or docked shelf)
+      const inlineAccept = pm?.querySelector("[data-ai-inline-accept]");
+      if (inlineAccept) inlineAccept.click();
+      else if (acceptBtn) acceptBtn.click();
+      await new Promise(r => setTimeout(r, 250));
+
+      const afterAcceptText = pm?.textContent || "";
+      const highlightsAfterAccept = pm?.querySelectorAll(".folium-ai-pending-block").length || 0;
+      const agPostAccept = document.getElementById("folium-right-panel-antigravity")?.textContent || "";
+      const dockedCleanedUp =
+        !agPostAccept.includes("Note With Changes") &&
+        !agPostAccept.includes("Notes With Changes") &&
+        !agPostAccept.includes("Applied to") &&
+        !agPostAccept.includes("reviewed");
+
+      pm?.focus();
+      return JSON.stringify({
+        opticsId: optics.id,
+        hasReadyChatChrome,
+        pendingHighlights,
+        inlineReviewOk,
+        hasProposalCard,
+        untouchedBefore: beforeAcceptText.includes("Target paragraph to revise cleanly."),
+        appliedOk: afterAcceptText.includes("Revised paragraph by Antigravity AI.") && afterAcceptText.includes("Trailing untouched paragraph.") && highlightsAfterAccept === 0,
+        dockedCleanedUp,
+      });
+    })()`),
+  );
+
+  // Real CDP Ctrl+Z inside focused ProseMirror editor
+  const pmPt = await getPt(`document.querySelector(".ProseMirror p")`);
+  if (pmPt) await clickAt(pmPt.x, pmPt.y);
+  await sleep(100);
+  await pressKey("z", "KeyZ", 90, 2);
+  await sleep(300);
+
+  const stageStaleRes = JSON.parse(
+    await evalJs(`(async () => {
+      const opticsId = ${stageAndAcceptRes.opticsId};
+      const pm = document.querySelector(".ProseMirror");
+      const afterUndoText = pm?.textContent || "";
+
+      // Cycle Canvas -> Split so Raw textarea syncs cleanly after Undo
+      document.querySelector("button[title='Canvas Preview']")?.click();
+      await new Promise(r => setTimeout(r, 200));
+      document.querySelector("button[title*='Split Screen']")?.click();
+      let taNow = null;
+      for (let w = 0; w < 15; w++) {
+        await new Promise(r => setTimeout(r, 100));
+        taNow = document.querySelector("textarea[aria-label='Raw Markdown Editor']");
+        if (taNow) break;
+      }
+      if (!taNow) throw new Error("Raw Markdown Editor did not re-appear after Split Screen toggle");
+      const mdNow = taNow ? (taNow.value.endsWith("\\n") ? taNow.value : taNow.value + "\\n") : "";
+      const hash2Buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(mdNow));
+      const hash2 = Array.from(new Uint8Array(hash2Buf)).map(b => b.toString(16).padStart(2, "0")).join("");
+
+      await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+        event: "ai://mcp-tool-call",
+        payload: {
+          requestId: "e2e-stage-2",
+          toolName: "edit_note",
+          arguments: {
+            id: opticsId,
+            old_str: "Target paragraph to revise cleanly.",
+            new_str: "Second proposal text.",
+            base_hash: hash2,
+          },
+        },
+      });
+      await new Promise(r => setTimeout(r, 250));
+
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+      setter.call(taNow, (taNow.value || "") + "\\n\\nUser added a line.");
+      taNow.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise(r => setTimeout(r, 500));
+
+      const agText = document.getElementById("folium-right-panel-antigravity")?.textContent || "";
+      const accept2 = Array.from(document.querySelectorAll("#folium-right-panel-antigravity button"))
+        .find(b => b.textContent?.trim() === "Accept");
+      const staleDisabled = Boolean(accept2 && accept2.disabled && agText.includes("Note changed, ask again"));
+      const reject2 = Array.from(document.querySelectorAll("#folium-right-panel-antigravity button"))
+        .find(b => b.textContent?.trim() === "Reject");
+      reject2?.click();
+      await new Promise(r => setTimeout(r, 200));
+
+      return JSON.stringify({
+        undoRestored: afterUndoText.includes("Target paragraph to revise cleanly.") && !afterUndoText.includes("Revised paragraph by Antigravity AI."),
+        staleDisabled,
+      });
+    })()`),
+  );
+
+  const stageAndApplyCheck = { ...stageAndAcceptRes, ...stageStaleRes };
+
+  record(
+    "12. Live ProseMirror seamless inline diff, auto-clearing shelf, Undo, & stale-hash guard",
+    stageAndApplyCheck.hasReadyChatChrome &&
+      stageAndApplyCheck.pendingHighlights >= 1 &&
+      stageAndApplyCheck.inlineReviewOk &&
+      stageAndApplyCheck.hasProposalCard &&
+      stageAndApplyCheck.untouchedBefore &&
+      stageAndApplyCheck.appliedOk &&
+      stageAndApplyCheck.dockedCleanedUp &&
+      stageAndApplyCheck.undoRestored &&
+      stageAndApplyCheck.staleDisabled,
+    JSON.stringify(stageAndApplyCheck),
+  );
+
+  // 13. Nested inner Module has "Open Module View", scopes Antigravity chip, and edits sibling note in module
+  const modForSub = await findExplorerRowPt("Physics", "module");
+  await rightClickAt(modForSub.x, modForSub.y);
+  await sleep(180);
+  await evalJs(`Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes("New Sub-Module"))?.click()`);
+  await sleep(150);
+  await evalJs(`(() => {
+    const inp = document.querySelector("input[placeholder='Module name...']") || document.querySelector("input[placeholder='New module name...']");
+    if (!inp) return false;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    setter.call(inp, "Quantum");
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
+    inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+    return true;
+  })()`);
+  await sleep(300);
+
+  const quantumRow = await findExplorerRowPt("Quantum", "module");
+  let innerHasOpenModuleView = false;
+  if (quantumRow) {
+    await rightClickAt(quantumRow.x, quantumRow.y);
+    await sleep(180);
+    const innerMenu = await evalJs(`(() => {
+      const btns = Array.from(document.querySelectorAll("button")).filter(b => b.closest("div[style*='z-index']") && b.getBoundingClientRect().width > 80);
+      return btns.map(b => b.textContent.trim()).join(" | ");
+    })()`);
+    innerHasOpenModuleView = innerMenu.includes("Open Module View");
+    await pressKey("Escape", "Escape", 27);
+    await sleep(150);
+  }
+
+  // Open Module View on Physics (which contains Optics & Waves & Quantum)
+  const modZoomPt = await findExplorerRowPt("Physics", "module");
+  await rightClickAt(modZoomPt.x, modZoomPt.y);
+  await sleep(180);
+  await evalJs(`Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes("Open Module View"))?.click()`);
+  await sleep(300);
+
+  const moduleAiCheck = JSON.parse(
+    await evalJs(`(async () => {
+      const agText = document.getElementById("folium-right-panel-antigravity")?.textContent || "";
+      const hasModuleChip = agText.includes("Module: Physics");
+
+      // Create an uncached sibling note "Astrophysics" inside Physics via MCP create_note while "Optics" stays open
+      const tree0 = await window.__TAURI_INTERNALS__.invoke("list_topics_tree");
+      const physics = (tree0.topics || []).find(t => t.name === "Physics" && t.is_module);
+      const initialMd = "# Astrophysics\\n\\nStars fuse hydrogen into helium.\\n";
+      await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+        event: "ai://mcp-tool-call",
+        payload: {
+          requestId: "e2e-create-astro",
+          toolName: "create_note",
+          arguments: {
+            title: "Astrophysics",
+            markdown: initialMd,
+            parent_id: physics.id,
+          },
+        },
+      });
+      await new Promise(r => setTimeout(r, 400));
+
+      const tree1 = await window.__TAURI_INTERNALS__.invoke("list_topics_tree");
+      const astro = (tree1.topics || []).find(t => t.name === "Astrophysics" && !t.is_module);
+      const rawHashBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(initialMd));
+      const astroHash = Array.from(new Uint8Array(rawHashBuf)).map(b => b.toString(16).padStart(2, "0")).join("");
+
+      await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+        event: "ai://mcp-tool-call",
+        payload: {
+          requestId: "e2e-sibling-1",
+          toolName: "edit_note",
+          arguments: {
+            id: astro.id,
+            old_str: "Stars fuse hydrogen into helium.",
+            new_str: "Stars fuse hydrogen into helium cleanly via nucleosynthesis.",
+            base_hash: astroHash,
+            summary: "Expand stellar fusion sentence",
+          },
+        },
+      });
+      await new Promise(r => setTimeout(r, 350));
+
+      const panelAfter = document.getElementById("folium-right-panel-antigravity");
+      const hasSiblingRow = (panelAfter?.textContent || "").includes("Astrophysics");
+      const acceptButtons = Array.from(panelAfter?.querySelectorAll("button") || []).filter(b => b.textContent?.trim() === "Accept" && !b.disabled);
+      if (acceptButtons.length > 0) acceptButtons[acceptButtons.length - 1].click();
+      await new Promise(r => setTimeout(r, 400));
+
+      const savedAstro = await window.__TAURI_INTERNALS__.invoke("get_note", { topicId: astro.id, sectionType: "NOTES" });
+      const siblingUpdated = (savedAstro?.content || "").includes("nucleosynthesis");
+      const workingCleared = !(panelAfter?.textContent || "").includes("With Changes");
+
+      return JSON.stringify({
+        hasModuleChip,
+        hasSiblingRow,
+        siblingUpdated,
+        workingCleared,
+        astroId: astro?.id ?? null,
+      });
+    })()`),
+  );
+
+  record(
+    "13. Inner module Open Module View, Module AI scope chip, & cross-note sibling proposal apply",
+    innerHasOpenModuleView &&
+      moduleAiCheck.hasModuleChip &&
+      moduleAiCheck.hasSiblingRow &&
+      moduleAiCheck.siblingUpdated &&
+      moduleAiCheck.workingCleared,
+    JSON.stringify({ innerHasOpenModuleView, moduleAiCheck }),
+  );
+
+  // 14. Copy Path menu on Notes & Modules, Thinking Level picker, Chat History select/delete, & Right-aligned user bubble
+  const opticsInsideScope = await findExplorerRowPt("Optics", "note");
+  let noteHasCopyPath = false;
+  if (opticsInsideScope) {
+    await rightClickAt(opticsInsideScope.x, opticsInsideScope.y);
+    await sleep(180);
+    noteHasCopyPath = await evalJs(`Array.from(document.querySelectorAll("button")).some(b => b.closest("div[style*='z-index']") && b.textContent?.trim() === "Copy Path")`);
+    await pressKey("Escape", "Escape", 27);
+    await sleep(120);
+  }
+  const quantumInsideScope = await findExplorerRowPt("Quantum", "module");
+  let modHasCopyPath = false;
+  if (quantumInsideScope) {
+    await rightClickAt(quantumInsideScope.x, quantumInsideScope.y);
+    await sleep(180);
+    modHasCopyPath = await evalJs(`Array.from(document.querySelectorAll("button")).some(b => b.closest("div[style*='z-index']") && b.textContent?.trim() === "Copy Path")`);
+    await pressKey("Escape", "Escape", 27);
+    await sleep(120);
+  }
+
+  const chatUiCheck = JSON.parse(
+    await evalJs(`(async () => {
+      const panel = document.getElementById("folium-right-panel-antigravity");
+      const effortSel = panel?.querySelector("select[aria-label='Thinking level']");
+      const effortValues = effortSel ? Array.from(effortSel.querySelectorAll("option")).map(o => o.value) : [];
+      const hasAllEfforts = ["low", "medium", "high", "xhigh"].every(v => effortValues.includes(v));
+
+      // Seed 2 saved chats in SQLite so we can test History drawer open -> select -> delete
+      await window.__TAURI_INTERNALS__.invoke("ai_save_chat", {
+        chat: {
+          id: "e2e-chat-a",
+          title: "Quantum Review Thread",
+          scopeModuleId: null,
+          scopeLabel: "Module: Physics",
+          acpSessionId: null,
+          messagesJson: JSON.stringify([
+            { id: "m1", role: "user", text: "Explain wave-particle duality briefly.", createdAt: Date.now() },
+            {
+              id: "m2",
+              role: "assistant",
+              text: "Light behaves as both a wave and a particle.",
+              createdAt: Date.now(),
+              timeline: [
+                { id: "tl-1", kind: "tool", tool: { id: "t1", toolName: "read_note", label: "Reading Optics", status: "done" } },
+                { id: "tl-2", kind: "thought", text: "Check Optics summary before staging note edit.", startedAt: 1000, endedAt: 3000 },
+                { id: "tl-3", kind: "tool", tool: { id: "t2", toolName: "edit_note", label: "Proposed edit", status: "done" } },
+              ],
+              changedNotes: [
+                {
+                  id: "cn-e2e-1",
+                  topicId: 2,
+                  section: "NOTES",
+                  noteTitle: "Optics",
+                  notePath: "Physics/Optics",
+                  diffType: "modified",
+                  additions: 2,
+                  deletions: 0,
+                  diffAdded: ["Added summary note.", "Verified formulas."],
+                  diffRemoved: [],
+                  userMessageId: "m1",
+                  assistantMessageId: "m2",
+                },
+              ],
+            },
+          ]),
+          proposalsJson: "[]",
+          messageCount: 2,
+        },
+      });
+      await window.__TAURI_INTERNALS__.invoke("ai_save_chat", {
+        chat: {
+          id: "e2e-chat-b",
+          title: "Disposable Chat Thread",
+          scopeModuleId: null,
+          scopeLabel: "All Notes",
+          acpSessionId: null,
+          messagesJson: JSON.stringify([{ id: "m3", role: "user", text: "Delete me." }]),
+          proposalsJson: "[]",
+          messageCount: 1,
+        },
+      });
+
+      const histBtn = panel?.querySelector("button[aria-label='Chat history']");
+      histBtn?.click();
+      await new Promise(r => setTimeout(r, 250));
+
+      const dlg = panel?.querySelector("[role='dialog'][aria-label='Saved chats']");
+      const listedBoth = Boolean(
+        dlg &&
+          dlg.textContent?.includes("Quantum Review Thread") &&
+          dlg.textContent?.includes("Disposable Chat Thread"),
+      );
+
+      // Delete "Disposable Chat Thread" via its Trash button
+      const delBtn = dlg?.querySelector("button[aria-label='Delete chat Disposable Chat Thread']");
+      delBtn?.click();
+      await new Promise(r => setTimeout(r, 200));
+      const deletedRemoved = Boolean(dlg && !dlg.textContent?.includes("Disposable Chat Thread"));
+
+      // Click "Quantum Review Thread" to load it into chat view
+      const rowA = Array.from(dlg?.querySelectorAll("div") || []).find(d => d.textContent?.includes("Quantum Review Thread") && d.style.cursor === "pointer");
+      rowA?.click();
+      await new Promise(r => setTimeout(r, 250));
+
+      const loadedAssistant = (panel?.textContent || "").includes("Light behaves as both a wave and a particle.");
+      const userBubble = panel?.querySelector("[data-role='user-message']");
+      const panelRect = panel?.getBoundingClientRect();
+      const userRect = userBubble?.getBoundingClientRect();
+      const userRightAligned = Boolean(
+        panelRect &&
+          userRect &&
+          userRect.width < panelRect.width * 0.9 &&
+          userRect.left - panelRect.left > panelRect.right - userRect.right - 2,
+      );
+
+      const modelBtn = panel?.querySelector("button[aria-label='Select Antigravity model']");
+      const modelBtnCleanLabel = Boolean(
+        modelBtn &&
+          modelBtn.textContent?.includes("Gemini 4 Hydrogen") &&
+          !/\((High|Low|Medium|XHigh)\)/.test(modelBtn.textContent || ""),
+      );
+      modelBtn?.click();
+      await new Promise(r => setTimeout(r, 150));
+      const modelDlg = panel?.querySelector("[role='dialog'][aria-label='Antigravity models']");
+      const modelDlgText = modelDlg?.textContent || "";
+      const hasPaidModelsAndUpgrade = Boolean(
+        modelDlg &&
+          modelDlgText.includes("Gemini 4 Carbon") &&
+          modelDlgText.includes("Gemini 4 Neon") &&
+          modelDlgText.includes("Claude Opus 5.5") &&
+          modelDlgText.includes("Claude Sonnet 5.5") &&
+          modelDlgText.includes("Upgrade") &&
+          modelDlg.querySelector("button[aria-label='Model info for Gemini 4 Carbon']"),
+      );
+      // Close model dialog cleanly
+      modelBtn?.click();
+      await new Promise(r => setTimeout(r, 100));
+
+      const scrollTopBtn = panel?.querySelector("button[aria-label='Scroll to top']");
+      const scrollBotBtn = panel?.querySelector("button[aria-label='Scroll to bottom']");
+      const copyUserBtn = panel?.querySelector("button[aria-label='Copy user message']");
+      const copyAgentBtn = panel?.querySelector("button[aria-label='Copy response']");
+      const undoTurnBtn = panel?.querySelector("button[aria-label='Undo turn edits']");
+
+      // Expand "Used 3 steps" & check chronological tool -> thought -> tool order
+      const stepsBtn = Array.from(panel?.querySelectorAll("button") || []).find(b => b.textContent?.includes("Used 3 steps"));
+      stepsBtn?.click();
+      await new Promise(r => setTimeout(r, 120));
+      const stepChainText = stepsBtn?.parentElement?.textContent || "";
+      const posRead = stepChainText.indexOf("Reading Optics");
+      const posThought = stepChainText.indexOf("Thought for 2s");
+      const posEdit = stepChainText.indexOf("Proposed edit");
+      const chronologicalStepsOk = posRead >= 0 && posThought > posRead && posEdit > posThought;
+
+      const agentToolbar = panel?.querySelector("[data-testid='agent-response-toolbar']");
+      const copyAgentRect = copyAgentBtn?.getBoundingClientRect();
+      const copyOffset = copyAgentRect && panelRect ? copyAgentRect.left - panelRect.left : null;
+      const copyLeftAligned = Boolean(
+        agentToolbar &&
+          panelRect &&
+          copyAgentRect &&
+          copyOffset !== null &&
+          copyOffset < 48 &&
+          copyAgentRect.right - panelRect.left < panelRect.width / 2,
+      );
+
+      // Verify "1 note changed" + Review button -> opens Review Changes tab inside main editor pane (no modal dialog)
+      const changedCard = panel?.querySelector("[data-testid='turn-changed-notes-card']");
+      const changedCardOk = Boolean(changedCard && changedCard.textContent?.includes("1 note changed"));
+      const reviewBtn = Array.from(changedCard?.querySelectorAll("button") || []).find(b => b.textContent?.includes("Review"));
+      reviewBtn?.click();
+      await new Promise(r => setTimeout(r, 180));
+      const noModalDialog = !document.querySelector("[role='dialog'][aria-label='Review note changes']");
+      const reviewTab = document.querySelector("[data-testid='review-editor-tab']");
+      const reviewPane = document.querySelector("[data-testid='review-changes-editor-pane']");
+      const reviewSection = reviewPane?.querySelector("[data-testid^='review-note-card-']");
+      const reviewEdgeToEdge = Boolean(
+        reviewPane &&
+          reviewSection &&
+          getComputedStyle(reviewSection).borderRadius === "0px" &&
+          Math.abs(reviewSection.getBoundingClientRect().width - reviewPane.getBoundingClientRect().width) < 4,
+      );
+      const reviewEditorOk = Boolean(
+        noModalDialog &&
+          reviewTab &&
+          reviewPane &&
+          reviewEdgeToEdge &&
+          reviewPane.textContent?.includes("Review Changes") &&
+          reviewPane.textContent?.includes("Added summary note."),
+      );
+      document.querySelector("button[aria-label='Close Review tab']")?.click();
+      await new Promise(r => setTimeout(r, 120));
+
+      const hasChatScrollAndUserActions = Boolean(
+        scrollTopBtn &&
+          scrollBotBtn &&
+          copyUserBtn &&
+          copyAgentBtn &&
+          copyLeftAligned &&
+          undoTurnBtn &&
+          chronologicalStepsOk &&
+          changedCardOk &&
+          reviewEditorOk,
+      );
+
+      return JSON.stringify({
+        hasAllEfforts,
+        modelBtnCleanLabel,
+        hasPaidModelsAndUpgrade,
+        hasChatScrollAndUserActions,
+        copyLeftAligned,
+        copyOffset,
+        chronologicalStepsOk,
+        changedCardOk,
+        reviewEditorOk,
+        listedBoth,
+        deletedRemoved,
+        loadedAssistant,
+        userRightAligned,
+      });
+    })()`),
+  );
+
+  record(
+    "14. Copy Path menu, Model & Thinking pickers, Chat History select/delete, & right-aligned user bubble",
+    noteHasCopyPath &&
+      modHasCopyPath &&
+      chatUiCheck.hasAllEfforts &&
+      chatUiCheck.modelBtnCleanLabel &&
+      chatUiCheck.hasPaidModelsAndUpgrade &&
+      chatUiCheck.hasChatScrollAndUserActions &&
+      chatUiCheck.listedBoth &&
+      chatUiCheck.deletedRemoved &&
+      chatUiCheck.loadedAssistant &&
+      chatUiCheck.userRightAligned,
+    JSON.stringify({ noteHasCopyPath, modHasCopyPath, chatUiCheck }),
+  );
+
+  // 15. create_module, batch move_items, strict Module View boundary, & relative-path lookup
+  const scopeAndMoveCheck = JSON.parse(
+    await evalJs(`(async () => {
+      const tree0 = await window.__TAURI_INTERNALS__.invoke("list_topics_tree");
+      const physicsMod = (tree0.topics || []).find(t => t.name === "Physics" && t.is_module);
+      const outsideNote = (tree0.topics || []).find(t => t.name === "Physics" && !t.is_module);
+
+      // Create nested module "Nuclear" inside open Module View ("Physics") via MCP create_module
+      await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+        event: "ai://mcp-tool-call",
+        payload: {
+          requestId: "e2e-create-mod",
+          toolName: "create_module",
+          arguments: {
+            title: "Nuclear",
+            overview_markdown: "High-level roadmap of nuclear physics topics.",
+          },
+        },
+      });
+      await new Promise(r => setTimeout(r, 350));
+
+      // Batch move Astrophysics & Waves into "Physics/Nuclear" via MCP move_items using workspace-relative paths
+      await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+        event: "ai://mcp-tool-call",
+        payload: {
+          requestId: "e2e-move-batch",
+          toolName: "move_items",
+          arguments: {
+            paths: ["Physics/Astrophysics", "Physics/Waves"],
+            target_parent_path: "Physics/Nuclear",
+          },
+        },
+      });
+      await new Promise(r => setTimeout(r, 400));
+
+      const tree1 = await window.__TAURI_INTERNALS__.invoke("list_topics_tree");
+      const nuclear = (tree1.topics || []).find(t => t.name === "Nuclear" && t.is_module);
+      const astroAfter = (tree1.topics || []).find(t => t.name === "Astrophysics" && !t.is_module);
+      const wavesAfter = (tree1.topics || []).find(t => t.name === "Waves" && !t.is_module);
+      const batchMovedOk = Boolean(
+        nuclear &&
+          nuclear.parent_id === physicsMod.id &&
+          astroAfter?.parent_id === nuclear.id &&
+          wavesAfter?.parent_id === nuclear.id,
+      );
+
+      // Verify strict boundary blocks moving/creating at root or outside Physics while Module View is open
+      await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+        event: "ai://mcp-tool-call",
+        payload: {
+          requestId: "e2e-escape-move",
+          toolName: "move_items",
+          arguments: {
+            ids: [wavesAfter.id],
+            target_parent_id: null,
+          },
+        },
+      });
+      await new Promise(r => setTimeout(r, 250));
+      const tree2 = await window.__TAURI_INTERNALS__.invoke("list_topics_tree");
+      const wavesStillInside = (tree2.topics || []).find(t => t.id === wavesAfter.id)?.parent_id === nuclear.id;
+
+      // Also verify edit_note cannot access root-level "Physics" note outside Physics Module View
+      const outsideBefore = await window.__TAURI_INTERNALS__.invoke("get_note", { topicId: outsideNote.id, sectionType: "NOTES" });
+      await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+        event: "ai://mcp-tool-call",
+        payload: {
+          requestId: "e2e-outside-edit",
+          toolName: "edit_note",
+          arguments: {
+            id: outsideNote.id,
+            old_str: "",
+            new_str: "Should be blocked",
+            base_hash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          },
+        },
+      });
+      await new Promise(r => setTimeout(r, 200));
+      const panelText = document.getElementById("folium-right-panel-antigravity")?.textContent || "";
+      const outsideBlocked = !panelText.includes("Should be blocked") && Boolean(outsideBefore);
+
+      return JSON.stringify({
+        batchMovedOk,
+        wavesStillInside,
+        outsideBlocked,
+      });
+    })()`),
+  );
+
+  record(
+    "15. create_module, batch move_items by relative path, & strict Module View boundary",
+    scopeAndMoveCheck.batchMovedOk &&
+      scopeAndMoveCheck.wavesStillInside &&
+      scopeAndMoveCheck.outsideBlocked,
+    JSON.stringify(scopeAndMoveCheck),
   );
 
   const failed = results.filter((r) => !r.pass);

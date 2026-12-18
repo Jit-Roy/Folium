@@ -1,5 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import type { AiStatusSnapshot } from "./lib/aiStateMachine";
 import type {
   JournalEntry,
   NoteData,
@@ -8,6 +9,62 @@ import type {
   TopicsTreeResponse,
   TopicTask,
 } from "./types";
+
+export interface AiUpdateCheckResult {
+  installedVersion: string | null;
+  latestVersion: string;
+  updateAvailable: boolean;
+  downloadUrl: string;
+}
+
+export interface AiChatSummaryDto {
+  id: string;
+  title: string;
+  scopeModuleId: number | null;
+  scopeLabel: string | null;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiChatThreadDto {
+  id: string;
+  title: string;
+  scopeModuleId: number | null;
+  scopeLabel: string | null;
+  acpSessionId: string | null;
+  messagesJson: string;
+  proposalsJson: string;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiSaveChatRequest {
+  id: string;
+  title: string;
+  scopeModuleId: number | null;
+  scopeLabel: string | null;
+  acpSessionId: string | null;
+  messagesJson: string;
+  proposalsJson: string;
+  messageCount: number;
+}
+
+export interface AiPromptRequestDto {
+  prompt: string;
+  activeTopicId: number | null;
+  activeTopicName: string | null;
+  activeSection: string | null;
+  activeIsModule: boolean;
+  activeIsLocked: boolean;
+  contextScope?: "note" | "module" | "workspace";
+  scopedModuleId?: number | null;
+  scopedModuleName?: string | null;
+  scopedModulePath?: string | null;
+  scopedTreeSummary?: string | null;
+  historyContext?: string | null;
+}
 
 export const api = {
   listTopicsTree: () => invoke<TopicsTreeResponse>("list_topics_tree"),
@@ -161,4 +218,33 @@ export const api = {
       filters: [{ name: filterName, extensions }],
     }),
   toAssetUrl: (localPath: string) => convertFileSrc(localPath),
+
+  // Folium AI (Google Antigravity ACP)
+  aiGetStatus: () => invoke<AiStatusSnapshot>("ai_get_status"),
+  aiInstallAgy: (acceptConsent: boolean, usePathBinary: boolean) =>
+    invoke<AiStatusSnapshot>("ai_install_agy", { acceptConsent, usePathBinary }),
+  aiCancelDownload: () => invoke<void>("ai_cancel_download"),
+  aiCheckForUpdate: () => invoke<AiUpdateCheckResult>("ai_check_for_update"),
+  aiAuthenticate: (methodId = "oauth-personal") =>
+    invoke<AiStatusSnapshot>("ai_authenticate", { methodId }),
+  aiCancelAuth: () => invoke<void>("ai_cancel_auth"),
+  aiNewChat: () => invoke<AiStatusSnapshot>("ai_new_chat"),
+  aiSendPrompt: (request: AiPromptRequestDto) =>
+    invoke<void>("ai_send_prompt", { request }),
+  aiCancelPrompt: () => invoke<void>("ai_cancel_prompt"),
+  aiSignOut: () => invoke<AiStatusSnapshot>("ai_sign_out"),
+  aiRemoveInstallation: () => invoke<AiStatusSnapshot>("ai_remove_installation"),
+  aiResolveMcpToolCall: (requestId: string, ok: boolean, payload: unknown) =>
+    invoke<boolean>("ai_resolve_mcp_tool_call", { requestId, ok, payload }),
+  aiOpenTermsUrl: () => invoke<void>("ai_open_terms_url"),
+  aiOpenExternalUrl: (url: string) =>
+    invoke<void>("ai_open_external_url", { url }),
+  aiSetModel: (modelId: string) =>
+    invoke<AiStatusSnapshot>("ai_set_model", { modelId }),
+  aiSetConfigOption: (configId: string, value: string) =>
+    invoke<AiStatusSnapshot>("ai_set_config_option", { configId, value }),
+  aiListChats: () => invoke<AiChatSummaryDto[]>("ai_list_chats"),
+  aiGetChat: (chatId: string) => invoke<AiChatThreadDto | null>("ai_get_chat", { chatId }),
+  aiSaveChat: (chat: AiSaveChatRequest) => invoke<void>("ai_save_chat", { chat }),
+  aiDeleteChat: (chatId: string) => invoke<void>("ai_delete_chat", { chatId }),
 };
