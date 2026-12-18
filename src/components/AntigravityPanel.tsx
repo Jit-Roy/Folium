@@ -573,6 +573,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   const [historyLoading, setHistoryLoading] = useState(false);
   const [switchingConfig, setSwitchingConfig] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [effortMenuOpen, setEffortMenuOpen] = useState(false);
   const [modelInfoId, setModelInfoId] = useState<string | null>(null);
   const [usageViewOpen, setUsageViewOpen] = useState(false);
   const [modelRefreshing, setModelRefreshing] = useState(false);
@@ -585,6 +586,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   const listRef = useRef<HTMLDivElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
+  const effortMenuRef = useRef<HTMLDivElement>(null);
   const internalInputRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = inputRefExternal ?? internalInputRef;
   const nearBottomRef = useRef(true);
@@ -708,17 +710,21 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
   }, [visible]);
 
   useEffect(() => {
-    if (!modelMenuOpen) return;
+    if (!modelMenuOpen && !effortMenuOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
+      if (modelMenuOpen && modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
         setModelMenuOpen(false);
         setUsageViewOpen(false);
+      }
+      if (effortMenuOpen && effortMenuRef.current && !effortMenuRef.current.contains(e.target as Node)) {
+        setEffortMenuOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setModelMenuOpen(false);
         setUsageViewOpen(false);
+        setEffortMenuOpen(false);
       }
     };
     window.addEventListener("mousedown", onDown, true);
@@ -727,7 +733,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
       window.removeEventListener("mousedown", onDown, true);
       window.removeEventListener("keydown", onKey, true);
     };
-  }, [modelMenuOpen]);
+  }, [modelMenuOpen, effortMenuOpen]);
 
   useEffect(() => {
     if (!historyOpen) return;
@@ -3503,6 +3509,7 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                     aria-expanded={modelMenuOpen}
                     disabled={aiStatus.working || switchingConfig}
                     onClick={() => {
+                      setEffortMenuOpen(false);
                       setModelMenuOpen((v) => !v);
                       setUsageViewOpen(false);
                     }}
@@ -4206,31 +4213,130 @@ export const AntigravityPanel: React.FC<AntigravityPanelProps> = React.memo(({
                     </div>
                   )}
 
-                  <select
-                    aria-label="Thinking level"
-                    title="Thinking effort level (Low / Medium / High / Extra)"
-                    disabled={aiStatus.working || switchingConfig}
-                    value={currentEffort}
-                    onChange={(e) => void handleChangeEffort(e.target.value)}
-                    className="folium-focus-ring"
-                    style={{
-                      height: 22,
-                      padding: "0 6px",
-                      borderRadius: 4,
-                      border: "1px solid #352743",
-                      backgroundColor: "#1D1824",
-                      color: "#D8C2DE",
-                      fontSize: 10.5,
-                      cursor: "pointer",
-                      flexShrink: 0,
-                    }}
-                  >
-                    {effortOptions.map((opt) => (
-                      <option key={opt.value} value={opt.value} style={{ backgroundColor: "#181818" }}>
-                        {opt.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div ref={effortMenuRef} style={{ position: "relative", flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      aria-label="Thinking level"
+                      aria-haspopup="listbox"
+                      aria-expanded={effortMenuOpen}
+                      title="Thinking effort level (Low / Medium / High / Extra)"
+                      disabled={aiStatus.working || switchingConfig}
+                      onClick={() => {
+                        setModelMenuOpen(false);
+                        setUsageViewOpen(false);
+                        setEffortMenuOpen((v) => !v);
+                      }}
+                      className={`icon-hover-box folium-focus-ring${effortMenuOpen ? " icon-hover-box--active" : ""}`}
+                      style={{
+                        height: 22,
+                        padding: "0 7px",
+                        borderRadius: 4,
+                        border: effortMenuOpen ? "1px solid #B48EAD" : "1px solid #352743",
+                        backgroundColor: effortMenuOpen ? "#221A29" : "#1D1824",
+                        color: "#D8C2DE",
+                        fontSize: 10.5,
+                        fontWeight: 500,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 5,
+                        cursor: aiStatus.working || switchingConfig ? "default" : "pointer",
+                      }}
+                    >
+                      <span>
+                        {effortOptions.find((opt) => opt.value === currentEffort)?.name ||
+                          currentEffort}
+                      </span>
+                      <ChevronDown
+                        size={11}
+                        color="#8E8A94"
+                        style={{
+                          flexShrink: 0,
+                          transform: effortMenuOpen ? "rotate(180deg)" : "none",
+                          transition: "transform 120ms ease",
+                        }}
+                      />
+                    </button>
+
+                    {effortMenuOpen && (
+                      <div
+                        role="dialog"
+                        aria-label="Thinking level options"
+                        style={{
+                          position: "absolute",
+                          left: 0,
+                          bottom: "calc(100% + 8px)",
+                          minWidth: 144,
+                          backgroundColor: "#1A181E",
+                          border: "1px solid #352743",
+                          borderRadius: 8,
+                          boxShadow: "0 12px 30px rgba(0, 0, 0, 0.72)",
+                          zIndex: 90,
+                          overflow: "hidden",
+                        }}
+                      >
+                        <div
+                          style={{
+                            padding: "6px 10px 5px",
+                            borderBottom: "1px solid #2A2431",
+                            fontSize: 11,
+                            fontWeight: 600,
+                            color: "#B8B2C2",
+                          }}
+                        >
+                          Thinking
+                        </div>
+                        <div
+                          role="listbox"
+                          aria-label="Thinking level choices"
+                          style={{
+                            padding: 4,
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 2,
+                          }}
+                        >
+                          {effortOptions.map((opt) => {
+                            const selected = opt.value === currentEffort;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                role="option"
+                                aria-selected={selected}
+                                data-value={opt.value}
+                                className={`icon-hover-btn${selected ? " icon-hover-btn--active" : ""}`}
+                                onClick={() => {
+                                  setEffortMenuOpen(false);
+                                  void handleChangeEffort(opt.value);
+                                }}
+                                style={{
+                                  width: "100%",
+                                  padding: "5px 8px",
+                                  borderRadius: 5,
+                                  border: "none",
+                                  backgroundColor: selected
+                                    ? "rgba(180, 142, 173, 0.14)"
+                                    : "transparent",
+                                  color: selected ? "#FFFFFF" : "#D4CFD9",
+                                  fontSize: 11.5,
+                                  fontWeight: selected ? 600 : 400,
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "space-between",
+                                  gap: 8,
+                                  cursor: "pointer",
+                                  textAlign: "left",
+                                }}
+                              >
+                                <span>{opt.name}</span>
+                                {selected && <Check size={12} color="#D8C2DE" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {aiStatus.working ? (

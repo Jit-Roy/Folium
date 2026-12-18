@@ -1110,9 +1110,14 @@ public class E2eCaptionLagCheck {
   const chatUiCheck = JSON.parse(
     await evalJs(`(async () => {
       const panel = document.getElementById("folium-right-panel-antigravity");
-      const effortSel = panel?.querySelector("select[aria-label='Thinking level']");
-      const effortValues = effortSel ? Array.from(effortSel.querySelectorAll("option")).map(o => o.value) : [];
+      const effortBtn = panel?.querySelector("button[aria-label='Thinking level']");
+      effortBtn?.click();
+      await new Promise(r => setTimeout(r, 100));
+      const effortValues = Array.from(panel?.querySelectorAll("[role='dialog'][aria-label='Thinking level options'] [role='option']") || [])
+        .map(o => o.getAttribute("data-value") || "");
       const hasAllEfforts = ["low", "medium", "high", "xhigh"].every(v => effortValues.includes(v));
+      effortBtn?.click();
+      await new Promise(r => setTimeout(r, 80));
 
       // Seed 2 saved chats in SQLite so we can test History drawer open -> select -> delete
       await window.__TAURI_INTERNALS__.invoke("ai_save_chat", {
